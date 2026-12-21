@@ -1,32 +1,18 @@
 # Log
 
-## 2026-12-03
+## 2026-12-21
 
-* The package is the 'opengl' GPU driver on topside's GPU contracts: OpenGLDriver, a device for each context (the driver's own CGL or EGL context with no window, or one lent), its textures, buffers, samplers, shaders and pipelines, the render pass recorded and run at its end, the copy pass, and OpenGLSwapTarget over a lent context, on ext-opengl a1d7529 (GL_LESS). Every vertex stage ends by negating gl_Position.y, so nothing is flipped to read and the front face is OpenGL's clockwise. present() on Linux copies into the window flipped once and swaps (written, not run); on macOS it answers false with no image and otherwise throws, since no bound call answers a lent context's drawable size. The suite draws on the card with tests/Shaders and reads pixels through ext-posi: DeviceTest 13, CopyTest 5, DrawTest 10 passed on zhp with topside c436b06. The stencil-by-face test fails with the front face set to OpenGL's counter-clockwise. read() of a whole 1024 × 768 texture: 0.216 ms best, 0.310 ms median. [driver](architecture/driver.md)
+* **Independent fixtures** use native shader translation, Blend2D and GLFW. Three Ubuntu jobs verify all five offscreen extensions. The fnk Pi passed three tests on each NTS line and four on PHP 8.6 ZTS. macOS PHP 8.4 passed three offscreen tests and the separate window test. See [testing](runbooks/testing.md).
 
-## 2026-11-14
+* **0.12.0**: promoted to topside's 0.12 line: every requirement and the branch alias at 0.12, Pest 5, CI on the 0.12.x branches. The suite had no performance tests to remove.
 
-* The engine is rebuilt on Topside: `OpenGLContext` with framebuffers, a rasterizer, a painter and a raycaster on the GPU, frames shown through an `NSOpenGLView` of its own. The old engine is parked in `deprecated/`. See [engine](architecture/engine.md) and [testing](runbooks/testing.md).
+## 2026-12-17
 
-## 2026-11-08
-
-* G3 reuse (Surface drawing-path spec): the vertex buffer is a ring of three (a vertex array each) written in place, and the frame's source textures (uploads, the restore's copy) go back to a pool by size and kind (8 a size, 24 sizes) instead of being deleted; a texture a pass already let go of is not pooled. Parity: all 63 Surface scenes pass; `OpenGLDeviceTest` draws six frames through the ring and pool with a growth between. Data and Lists tabs at scale 2: 42 and 21 ms CPU a frame before and after; the device's share of a frame is small.
-
-## 2026-11-07
-
-* Glass (Surface drawing-path spec, G4): `OpenGLDevice` is `DrawsGlass`. `GLASS_BACKDROP` takes an upright copy of the target, then the glass program (`glass.frag.glsl`: capture, down, up; integer texel reads, ext-fb's levels byte for byte) draws each pyramid level into a pooled texture of its own size; the pyramid is kept across frames while Lowering says nothing under it changed. `GLASS` is a mode of the main program (`venusian.frag.glsl`, mode 9): Velvet's per-pixel steps at the pixel centre, edge by the same distance ramp ROUND uses. Against Velvet+ext on a glass scene: max channel difference 11, 0.15 % of channels over 2; the kept pyramid draws the same. Glass tab, CPU time per frame: 4.9 ms at scale 1, 5.4 ms at scale 2.
-* Filter passes FIELD (an image from the pixel position: a rounded box's windowed distance and direction, its inside mask, a ramp) and TABLE (a 256-entry lookup per straight channel), and a displacement whose map is an earlier pass's result (`params[5]`). Parity: the new scenes `layer fields`, `layer tables` and `layer displacement by a made map` pass on this engine (`venusian/surface/scripts/gpu-parity.php`).
-
-* Layers: the TARGET, BACKDROP, FILTER and LAYER_SOURCE operations. A layer target is an RGBA8 texture with a stencil, multisampled as the frame's is, made on first use and kept until the target changes; BACKDROP and FILTER write a target's texture directly, so a resolve after them would write the multisampled drawing over it (`$baked`). A filter chain is Surface's `FilterPlan`: one draw of `resources/shaders/filter.frag.glsl` per pass, over the region, into a texture of its own, rows top-down (a pixel's memory row is its surface row); the numbers a pass needs beyond four floats go in a texture, a float32's four bytes to an RGBA8 texel (this context has no float texture formats, ext-opengl no uniform arrays), rebuilt exactly in the shader. 57 parity tests pass on Homebrew PHP 8.4 (Mac, CGL 4.1): the layer, filter, backdrop, noise and displacement scenes are byte for byte Velvet's; the rounded-layer scene differs only at the rounded edge, as every rounded shape does. Layers on an HDR target throw.
-
-## 2026-10-28
-
-* **Version**: 0.11.0 with the Venusian 0.11 ecosystem: `dev-main` → `0.11.x-dev`, its extensions, `venusian-surface/*`, `venusian-voyager/*` and the jovian siblings at `^0.11.0`, PHP `~8.4.27||^8.5.12`, homepage `0.11.x`. No API change. 105 passed, 2 skipped on Homebrew PHP 8.4 NTS and ZTS; 106 passed, 1 skipped on the Pi (8.4 ZTS).
-
-## 2026-10-08
-
-* Staged windows phase 6: show-pass presents, vsync, frames in flight, HDR, hidden windows, see [architecture](architecture/engine.md).
-
-## 2026-10-05
-
-* venusian-opengl 0.10.0: [engine](architecture/engine.md), [testing](runbooks/testing.md).
+* **Text**: the suite draws a line Blend2D set and compares it with Blend2D's own frame, within 1 in 255. Passes on the Mac, and on `fnk` (V3D, PHP 8.4 ZTS) inline and on a painting thread. V3D first gave 19 pixels off by 2 in 255, which topside's nearest sampling of glyph masks ended. [testing](runbooks/testing.md)
+* **0.11.6**: the `opengl` painting library for topside's Painting, on ext-opengl. `OpenGLPainter` extends topside's `ShaderPainter` and fills its hooks for OpenGL 4.1 core and OpenGL ES 3.0 alike. A context of the painter's own, offscreen or on a handle. Bindings told by the names a source carries. [painter](architecture/painter.md)
+* Every shared painting scene passes offscreen, and a caller's own shader draws three instanced squares with a `UINT` attribute, three textures and a capture: 2 passed and the thread test skipped on the Mac, Homebrew PHP 8.4 ZTS, `4.1 Metal - 89.4`, GLSL 4.10; 3 passed, the thread route among them, on the `fnk` Pi, PHP 8.4 ZTS, OpenGL ES 3.1 Mesa 26.2.6 on V3D 7.1.7.0, GLSL ES 3.00. [testing](runbooks/testing.md)
+* The same two tests pass on two NVIDIA drivers, where the thread test is skipped for want of ext-parallel: `gamingpc`, Ubuntu 24.04, PHP 8.4 NTS, OpenGL ES 3.2 NVIDIA 595.99.02 on an RTX 5070 Ti; `jetson-zts`, Ubuntu 24.04 aarch64, PHP 8.4 ZTS, OpenGL ES 3.2 NVIDIA 595.78 on a Tegra Orin. Both list the two BGRA extensions. [testing](runbooks/testing.md)
+* **On a panel**: the gauge application of Metal's smoke run with `painting.default` `opengl`, on the Mac, PHP 8.4 ZTS, inline: a face replayed with `drawBuffer()`, a 60 Hz timer, one frame in flight, each frame naming what changed, presented on a 240×240 GC9A01 over an FT232H at 30 MHz through `pixman,lvgl`. 20 s: 1174 of 1174 ticks painted and presented, 58.7 frames a second. Submit to painted: avg 5.22, p50 5.11, p95 5.82 ms. Mux and send: avg 5.05, p50 4.42, p95 10.68 ms. The frames are read into the buffer the painter keeps mapped, since the application prepares with no memory. [testing](runbooks/testing.md)
+* **On a window**: `tests/Feature/OpenGLOnWindowTest.php` passed on the Mac, Homebrew PHP 8.4 ZTS: one GLFW window staged with a `ShaderSurface` naming no API, an `NSOpenGLContext` of the painter's own set on its content view, three frames blitted and swapped, the painter prepared on the surface a second time on the same context, and nothing logged, OpenGL errors included. The test asserts what the painter and OpenGL report, not the pixels on the glass. [testing](runbooks/testing.md)
+* Found on the way: SPIRV-Cross's GLSL 4.10 wrote `layout(binding = …)` for the 420pack extension, which macOS's 4.1 refuses; `topside-spirv-cross`'s `glsl-410` target now turns it off. ext-opengl gained `glVertexAttribIPointer`.
+* Created the bundle. README, SECURITY.md and AGENTS.md in the house style; `.github/workflows/tests.yml`.

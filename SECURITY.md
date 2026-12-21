@@ -17,11 +17,12 @@ Report it privately through GitHub: the **Report a vulnerability** button on thi
 **Security** tab. If that isn't available, email **info@projectsaturnstudios.com**.
 
 Include what you found, the affected version, and steps to reproduce. Reports are read and
-weighed for the release line in development; before 1.0 there is no response-time commitment.
+weighed for the release line in development. Before 1.0 there is no response-time commitment.
 
 ## Security model
 
-- A shader's code is the caller's, compiled by OpenGL when the shader is made and linked when the pipeline is made; a refusal comes back as a `GpuException` with OpenGL's own log.
-- `upload()` and `pixels()` read the caller's memory at the address and length given, trusted as ext-opengl trusts an address. A length and an offset are multiples of four bytes, a stride is a whole number of pixels, and pixels must fit the texture at the place given.
-- `read()` answers memory OpenGL maps from a pixel-pack buffer, owned by the `PixelMemory` it answers and unmapped when that goes.
-- A context handed to `Gpu::target()` is ext-opengl's object; the driver knows it by its native handle and makes it current only for its own calls, putting back the context that was current.
+- **Shaders.** The OpenGL driver compiles the GLSL supplied by application shader sets or configured compilers. Treat sources and compiler configuration as trusted application inputs. This package provides no sandbox for shaders.
+- **Pixel memory.** OpenGL reads and writes using the caller's addresses, dimensions and pitch. Validate buffer sizes and keep borrowed memory alive until the target is released. A mapped buffer lent by the painter is valid until the painter is prepared again or released.
+- **Window handles.** Keep the native window, view or surface alive while the painter uses it. The painter creates its own context. Only use handles from the current process.
+- **Mesh data.** Topside checks strides and whole records. Match the vertex layout, uniform block sizes and sampler bindings to the shader.
+- **Reports.** Include PHP and extension versions, operating system, driver, GLSL dialect, target type and route. Replace private shaders or captured pixels with a minimal shareable example.

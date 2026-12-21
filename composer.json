@@ -1,20 +1,21 @@
 {
-    "name": "jovian/venusian-opengl",
-    "description": "The 'opengl' GPU driver for Venusian topside: a device for each OpenGL context, the driver's own with no window or one lent with its window, its textures, buffers, shaders, pipelines and passes, through ext-opengl.",
+    "name": "jovian/topside-opengl",
+    "description": "OpenGL painting driver for Venusian Topside (A VenusianPHP Framework)",
+    "version": "0.12.0",
     "type": "library",
     "keywords": [
         "framework",
         "venusian",
         "topside",
-        "gpu",
-        "opengl",
-        "opengl-es"
+        "painting",
+        "shaders",
+        "opengl"
     ],
     "license": "MIT",
-    "homepage": "https://venusian.projectsaturnstudios.com/ecosystem/jovian/venusian-opengl/0.11.x",
+    "homepage": "https://venusian.projectsaturnstudios.com/ecosystem/jovian/topside-opengl/0.12.x",
     "support": {
-        "issues": "https://github.com/jovian-packages/venusian-opengl/issues",
-        "source": "https://github.com/jovian-packages/venusian-opengl"
+        "issues": "https://github.com/jovian-packages/topside-opengl/issues",
+        "source": "https://github.com/jovian-packages/topside-opengl"
     },
     "authors": [
         {
@@ -24,30 +25,34 @@
     ],
     "require": {
         "php": "~8.4.27||^8.5.12",
-        "ext-opengl": "^0.11.0",
-        "venusian-surface/contracts": "^0.11.0",
-        "venusian-surface/engines": "^0.11.0",
-        "venusian-surface/gpu": "^0.11.0",
-        "venusian-surface/nuts-and-bolts": "^0.11.0",
-        "venusian-voyager/nuts-and-bolts": "^0.11.0"
+        "ext-opengl": "^0.12.0",
+        "venusian-surface/contracts": "^0.12.0",
+        "venusian-surface/drawing": "^0.12.0",
+        "venusian-surface/painting": "^0.12.0",
+        "venusian-voyager/contracts": "^0.12.0",
+        "venusian-voyager/nuts-and-bolts": "^0.12.0"
     },
     "require-dev": {
-        "ext-posi": "*",
-        "pestphp/pest": "^4",
-        "venusian/framework": "^0.11.0",
-        "venusian/topside": "^0.11.0"
+        "ext-blend2d": "^0.12.0",
+        "ext-glslang": "^0.12.0",
+        "ext-posi": "^0.12.0",
+        "ext-spirv_cross": "^0.12.0",
+        "pestphp/pest": "^5",
+        "venusian/framework": "^0.12.0",
+        "venusian/topside": "^0.12.0"
     },
     "suggest": {
-        "ext-posi": "Only for the test suite: it allocates and writes the memory the tests hand over as an address, and reads the pixels read() answers. The package itself does not use it."
+        "ext-appkit": "On macOS, to draw on a window: the NSOpenGLContext a view is drawn through.",
+        "ext-glfw": "For the separate native window test."
     },
     "autoload": {
         "psr-4": {
-            "Jovian\\Engines\\OpenGL\\": "src/"
+            "Jovian\\Graphics\\OpenGL\\": "src/"
         }
     },
     "autoload-dev": {
         "psr-4": {
-            "Jovian\\Engines\\OpenGL\\Tests\\": "tests/"
+            "Jovian\\Graphics\\OpenGL\\Tests\\": "tests/"
         }
     },
     "config": {
@@ -58,11 +63,11 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-main": "0.11.x-dev"
+            "dev-main": "0.12.x-dev"
         },
         "venusian": {
             "providers": [
-                "Jovian\\Engines\\OpenGL\\Providers\\VenusianOpenGLServiceProvider"
+                "Jovian\\Graphics\\OpenGL\\Providers\\OpenGLServiceProvider"
             ]
         }
     },

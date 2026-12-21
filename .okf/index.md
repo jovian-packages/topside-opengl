@@ -2,14 +2,10 @@
 okf_version: "0.2"
 ---
 
-# jovian/venusian-opengl
+# jovian/topside-opengl
 
-* [Driver](architecture/driver.md) - the 'opengl' GPU driver on topside's GPU contracts: a device for each context and what it makes, the recorded render pass, the copy pass, the swap target over a lent context, the slot names and the orientation rule of its GLSL, the suite's shaders, and what was measured.
+* [Painter](architecture/painter.md) - OpenGLPainter fills topside's shader painter hooks with the calls OpenGL 4.1 core and ES 3.0 share: a context of its own per painter, bindings told by name, 4-sample renderbuffers resolved into a texture, frames drawn turned over, read as BGRA or blitted to a window.
 
 # Runbooks
 
-* [Testing](runbooks/testing.md) - on the card in a context with no window, pixels read through ext-posi, one test file at a time; nothing presents on glass.
-
-# Deprecated
-
-* [Engine](architecture/engine.md) - OpenGLContext of the earlier engine: framebuffers, rasterizer, painter and raycaster on Topside; resolve when read; convex fast path; frames shown through an NSOpenGLView of its own.
+* [Testing](runbooks/testing.md) - Run the shared scenes, text comparison, custom shader and Linux thread route with native fixtures. Includes the separate GLFW window test and CI setup.

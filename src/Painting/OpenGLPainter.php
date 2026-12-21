@@ -1,0 +1,727 @@
+<?php
+
+namespace Jovian\Graphics\OpenGL\Painting;
+
+use Surface\Painting\Shading\ShaderDraw;
+use Surface\Painting\Shading\ShaderPainter;
+use Surface\Contracts\Drawing\PixelFormat;
+use Surface\Contracts\Drawing\PixelMemory;
+use Surface\Contracts\Drawing\NativeHandle;
+use Surface\Contracts\Drawing\Commands\Rect;
+use Surface\Contracts\Drawing\Commands\Image;
+use Surface\Contracts\Drawing\Commands\Spread;
+use Surface\Contracts\Drawing\Commands\ImageFilter;
+use Surface\Contracts\Painting\Shading\VertexStep;
+use Surface\Contracts\Painting\Shading\BlendFactor;
+use Surface\Contracts\Painting\Shading\StencilMode;
+use Surface\Contracts\Painting\Shading\ShaderSource;
+use Surface\Contracts\Painting\Shading\VertexFormat;
+use Surface\Contracts\Painting\Shading\VertexLayout;
+
+/**
+ * Paints with OpenGL: the hooks a shader painter asks for, written for the calls OpenGL 4.1 core and
+ * OpenGL ES 3.0 share. It holds no shader. Every object it makes lives in the one context it makes
+ * with its first target and keeps until it is released.
+ *
+ * Neither dialect has a binding qualifier, so a program's blocks and samplers are told their bindings
+ * by the names its sources carry. OpenGL keeps no pipeline, so each draw sets the state it needs.
+ */
+class OpenGLPainter extends ShaderPainter
+{
+    private ?OpenGLContext $context = null;
+
+    /** The target of the pass that is open. */
+    private ?OpenGLTarget $target = null;
+
+    /** The one vertex array a core context needs, and the attributes enabled on it. */
+    private int $vertex_array = 0;
+
+    /** @var list<int> */
+    private array $enabled = [];
+
+    /** A buffer for the vertices a draw brings itself, and one for a draw's block of values. */
+    private int $stream = 0;
+    private int $values = 0;
+
+    /** @var array<string, int> sampler objects, by filter and spread */
+    private array $samplers = [];
+
+    /** @var array<int, int> the buffers kept mapped behind memory made for a frame, by address */
+    private array $memories = [];
+
+    public function __construct(
+        string $name,
+        OpenGLPaintingBridge $bridge,
+        private readonly string $language,
+    ) {
+        parent::__construct($name, $bridge);
+    }
+
+    public function release(): static
+    {
+        parent::release();
+
+        if (!is_null($this->context) && $this->context->current()) {
+            if (!empty($this->samplers)) {
+                glDeleteSamplers(count($this->samplers), array_values($this->samplers));
+            }
+
+            foreach (array_keys($this->memories) as $address) {
+                $this->unmap($address);
+            }
+
+            glDeleteBuffers(2, [$this->stream, $this->values]);
+            glDeleteVertexArrays(1, [$this->vertex_array]);
+        }
+
+        $this->context?->release();
+        $this->context = null;
+        $this->target = null;
+        $this->samplers = [];
+        $this->memories = [];
+        $this->enabled = [];
+        $this->vertex_array = 0;
+        $this->stream = 0;
+        $this->values = 0;
+
+        return $this;
+    }
+
+    protected function language(): string
+    {
+        return $this->language;
+    }
+
+    /**
+     * OpenGL's clip space has y up and its first row at the bottom. Drawing every frame turned over
+     * puts the frame's top in the first row, where memory has it.
+     */
+    protected function clipSpaceYDown(): bool
+    {
+        return true;
+    }
+
+    /**
+     * With every frame drawn turned over, a target is sampled as an image is.
+     */
+    protected function rendersBottomUp(): bool
+    {
+        return false;
+    }
+
+    protected function compileShader(ShaderSource $vertex, ShaderSource $fragment): mixed
+    {
+        if (!$this->current()) {
+            return null;
+        }
+
+        $stages = [];
+
+        foreach ([[GL_VERTEX_SHADER, $vertex], [GL_FRAGMENT_SHADER, $fragment]] as [$type, $source]) {
+            $shader = glCreateShader($type);
+            glShaderSource($shader, 1, [$source->code], null);
+            glCompileShader($shader);
+            glGetShaderiv($shader, GL_COMPILE_STATUS, $compiled);
+
+            if ($compiled !== GL_TRUE) {
+                glGetShaderiv($shader, GL_INFO_LOG_LENGTH, $size);
+                glGetShaderInfoLog($shader, max(1, (int) $size), $length, $log);
+                $this->bridge->logFailure("Painter [{$this->name}] could not compile a {$source->stage->value} stage: ".trim((string) $log));
+                glDeleteShader($shader);
+                array_map(glDeleteShader(...), $stages);
+
+                return null;
+            }
+
+            $stages[] = $shader;
+        }
+
+        $program = glCreateProgram();
+        array_map(fn (int $shader) => glAttachShader($program, $shader), $stages);
+        glLinkProgram($program);
+        array_map(glDeleteShader(...), $stages);
+        glGetProgramiv($program, GL_LINK_STATUS, $linked);
+
+        if ($linked !== GL_TRUE) {
+            glGetProgramiv($program, GL_INFO_LOG_LENGTH, $size);
+            glGetProgramInfoLog($program, max(1, (int) $size), $length, $log);
+            $this->bridge->logFailure("Painter [{$this->name}] could not link a program: ".trim((string) $log));
+            glDeleteProgram($program);
+
+            return null;
+        }
+
+        // A name one stage has and the linked program does not is a block or sampler that stage never reads.
+        glUseProgram($program);
+
+        foreach ($vertex->bindings + $fragment->bindings as $binding => $name) {
+            $block = glGetUniformBlockIndex($program, $name);
+
+            if ($block !== GL_INVALID_INDEX) {
+                glUniformBlockBinding($program, $block, $binding);
+            } elseif (($location = glGetUniformLocation($program, $name)) >= 0) {
+                glUniform1i($location, $binding);
+            }
+        }
+
+        return new OpenGLProgram($program);
+    }
+
+    protected function freeShader(mixed $program): void
+    {
+        if (($program instanceof OpenGLProgram) && $this->current()) {
+            glDeleteProgram($program->program);
+        }
+    }
+
+    protected function makeTarget(int $width, int $height, ?NativeHandle $handle, ?string $api): mixed
+    {
+        if (!is_null($api) && ($api !== 'opengl')) {
+            $this->bridge->logFailure("Painter [{$this->name}] draws with OpenGL, not [{$api}].");
+
+            return null;
+        }
+
+        $place = OpenGLContext::placeOf($handle);
+
+        if (!is_null($this->context) && ($this->context->place !== $place)) {
+            $this->bridge->logFailure(
+                "Painter [{$this->name}] made its OpenGL context for [{$this->context->place}] and cannot draw on [{$place}]: release it and prepare it again.",
+            );
+
+            return null;
+        }
+
+        if (is_null($this->context)) {
+            $refusal = null;
+            $this->context = is_null($handle)
+                ? OpenGLContext::offscreen($refusal)
+                : OpenGLContext::onHandle($handle, $width, $height, $refusal);
+
+            if (is_null($this->context)) {
+                $this->bridge->logFailure("Painter [{$this->name}] could not make an OpenGL context: {$refusal}.");
+
+                return null;
+            }
+
+            glGenVertexArrays(1, $arrays);
+            glGenBuffers(2, $buffers);
+            $this->vertex_array = $arrays[0];
+            [$this->stream, $this->values] = $buffers;
+        } elseif (!is_null($handle)) {
+            $this->context->resized($width, $height);
+        }
+
+        return $this->current() ? $this->framebuffers($width, $height, !is_null($handle)) : null;
+    }
+
+    protected function freeFrameTarget(mixed $target): void
+    {
+        $this->freeOffscreen($target);
+    }
+
+    protected function makeOffscreen(int $width, int $height): mixed
+    {
+        return $this->current() ? $this->framebuffers($width, $height, false) : null;
+    }
+
+    protected function freeOffscreen(mixed $target): void
+    {
+        if (($target instanceof OpenGLTarget) && $this->current()) {
+            glDeleteFramebuffers(2, [$target->drawn, $target->resolved]);
+            glDeleteRenderbuffers(2, [$target->colour, $target->stencil]);
+            glDeleteTextures(1, [$target->texture]);
+        }
+    }
+
+    protected function makeTexture(Image $image): mixed
+    {
+        if ($image->format() !== PixelFormat::ARGB8888) {
+            $this->bridge->logFailure("Painter [{$this->name}] reads ARGB8888 images, not [{$image->format()->name}].");
+
+            return null;
+        }
+
+        if (!$this->current()) {
+            return null;
+        }
+
+        $memory = $image->memory();
+        glGenTextures(1, $textures);
+        glBindTexture(GL_TEXTURE_2D, $textures[0]);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, intdiv($memory->pitch, 4));
+        glTexImage2D(GL_TEXTURE_2D, 0, self::bgraTexture(), $image->width(), $image->height(), 0, self::bgra(), GL_UNSIGNED_BYTE, $memory->address);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+
+        return $textures[0];
+    }
+
+    protected function freeTexture(mixed $texture): void
+    {
+        if (is_int($texture) && $this->current()) {
+            glDeleteTextures(1, [$texture]);
+        }
+    }
+
+    protected function makeMesh(string $data, VertexLayout $layout): mixed
+    {
+        if (!$this->current()) {
+            return null;
+        }
+
+        glGenBuffers(1, $buffers);
+        glBindBuffer(GL_ARRAY_BUFFER, $buffers[0]);
+        glBufferData(GL_ARRAY_BUFFER, strlen($data), $data, GL_STATIC_DRAW);
+
+        return $buffers[0];
+    }
+
+    protected function freeMesh(mixed $mesh): void
+    {
+        if (is_int($mesh) && $this->current()) {
+            glDeleteBuffers(1, [$mesh]);
+        }
+    }
+
+    /**
+     * Memory of the painter's own is a buffer kept mapped for as long as it is lent. It is never bound
+     * while a frame is read, so OpenGL writes it as the client memory it is.
+     */
+    protected function makeMemory(int $width, int $height): ?PixelMemory
+    {
+        if (!$this->current()) {
+            return null;
+        }
+
+        $bytes = $width * $height * 4;
+        glGenBuffers(1, $buffers);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, $buffers[0]);
+        glBufferData(GL_PIXEL_PACK_BUFFER, $bytes, null, GL_STREAM_READ);
+        $address = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, $bytes, GL_MAP_READ_BIT | GL_MAP_WRITE_BIT);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+
+        if ($address === 0) {
+            glDeleteBuffers(1, $buffers);
+            $this->bridge->logFailure("Painter [{$this->name}] could not map {$bytes} bytes of OpenGL memory for its frames.");
+
+            return null;
+        }
+
+        $this->memories[$address] = $buffers[0];
+
+        return new PixelMemory($address, $width * 4);
+    }
+
+    protected function freeMemory(PixelMemory $memory): void
+    {
+        if (isset($this->memories[$memory->address]) && $this->current()) {
+            $this->unmap($memory->address);
+        }
+    }
+
+    protected function beginPass(mixed $target, array $clear): bool
+    {
+        if (!($target instanceof OpenGLTarget) || !$this->current()) {
+            $this->bridge->logFailure("Painter [{$this->name}] could not open an OpenGL pass: its context is gone.");
+
+            return false;
+        }
+
+        $this->target = $target;
+        glBindFramebuffer(GL_FRAMEBUFFER, $target->drawn);
+        glViewport(0, 0, $target->width, $target->height);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+
+        if (!empty($clear)) {
+            glColorMask(true, true, true, true);
+            glStencilMask(0xFF);
+            glClearColor(0.0, 0.0, 0.0, 0.0);
+            glClearStencil(0);
+            glEnable(GL_SCISSOR_TEST);
+
+            foreach ($clear as $area) {
+                $region = self::region($area, $target->width, $target->height);
+
+                if (!is_null($region)) {
+                    glScissor(...$region);
+                    glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Resolves the samples into the texture that is sampled, copied, shown and read.
+     */
+    protected function endPass(): void
+    {
+        $target = $this->target;
+        $this->target = null;
+
+        if (is_null($target) || !$this->current()) {
+            return;
+        }
+
+        glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, $target->drawn);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, $target->resolved);
+        glBlitFramebuffer(0, 0, $target->width, $target->height, 0, 0, $target->width, $target->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+
+    protected function drawMesh(ShaderDraw $draw): void
+    {
+        $target = $this->target;
+
+        if (is_null($target) || !($draw->program instanceof OpenGLProgram)) {
+            return;
+        }
+
+        $scissor = is_null($draw->scissor) ? [0, 0, $target->width, $target->height] : self::region($draw->scissor, $target->width, $target->height);
+
+        if (is_null($scissor)) {
+            return;
+        }
+
+        glUseProgram($draw->program->program);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(...$scissor);
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(
+            self::factor($draw->color_source),
+            self::factor($draw->color_target),
+            self::factor($draw->alpha_source),
+            self::factor($draw->alpha_target),
+        );
+        glColorMask($draw->writes_color, $draw->writes_color, $draw->writes_color, $draw->writes_color);
+        $this->setStencil($draw->stencil);
+        $this->bindValues($draw->values);
+        $this->bindTextures($draw->textures);
+        $start = $this->bindVertices($draw);
+        glDrawArraysInstanced($draw->strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES, $start, $draw->count, $draw->instances);
+    }
+
+    /**
+     * A copy is only ever read afterwards, so the source's samples are resolved into the copy's
+     * texture and its own samples are left as they are.
+     */
+    protected function copyTarget(mixed $from, mixed $into, array $areas): void
+    {
+        if (!($from instanceof OpenGLTarget) || !($into instanceof OpenGLTarget) || !$this->current()) {
+            return;
+        }
+
+        glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, $from->drawn);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, $into->resolved);
+
+        foreach ($areas as $area) {
+            $region = self::region($area, min($from->width, $into->width), min($from->height, $into->height));
+
+            if (!is_null($region)) {
+                [$x, $y, $width, $height] = $region;
+                glBlitFramebuffer($x, $y, $x + $width, $y + $height, $x, $y, $x + $width, $y + $height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            }
+        }
+    }
+
+    /**
+     * The window's own framebuffer has its first row at the bottom, so the rows are turned back over
+     * as the frame is copied into it.
+     */
+    protected function show(mixed $target): bool
+    {
+        if (!($target instanceof OpenGLTarget) || !$this->current() || !$this->context->drawsOnWindow()) {
+            $this->bridge->logFailure("Painter [{$this->name}] has no window to show its frame on.");
+
+            return false;
+        }
+
+        glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, $target->resolved);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glBlitFramebuffer(0, 0, $target->width, $target->height, 0, $target->height, $target->width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+        if (!$this->context->swap() || !$this->drained('showing a frame')) {
+            $this->bridge->logFailure("Painter [{$this->name}] could not show its frame on the window.");
+
+            return false;
+        }
+
+        return true;
+    }
+
+    protected function readInto(mixed $target, PixelMemory $memory, array $areas): bool
+    {
+        if (!($target instanceof OpenGLTarget) || !$this->current()) {
+            return false;
+        }
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, $target->resolved);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        glPixelStorei(GL_PACK_ROW_LENGTH, intdiv($memory->pitch, 4));
+
+        foreach ($areas as $area) {
+            $region = self::region($area, $target->width, $target->height);
+
+            if (!is_null($region)) {
+                [$x, $y, $width, $height] = $region;
+                glReadPixels($x, $y, $width, $height, self::bgra(), GL_UNSIGNED_BYTE, $memory->address + ($y * $memory->pitch) + ($x * 4));
+            }
+        }
+
+        glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+
+        return $this->drained('reading a frame');
+    }
+
+    private function current(): bool
+    {
+        return !is_null($this->context) && $this->context->current();
+    }
+
+    /**
+     * The 4-sample colour and stencil a pass draws into, and the texture they resolve into; null,
+     * logged, when OpenGL calls either framebuffer incomplete.
+     */
+    private function framebuffers(int $width, int $height, bool $shown): ?OpenGLTarget
+    {
+        glGenRenderbuffers(2, $renderbuffers);
+        glGenFramebuffers(2, $framebuffers);
+        glGenTextures(1, $textures);
+        [$colour, $stencil] = $renderbuffers;
+        [$drawn, $resolved] = $framebuffers;
+
+        glBindRenderbuffer(GL_RENDERBUFFER, $colour);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA8, $width, $height);
+        glBindRenderbuffer(GL_RENDERBUFFER, $stencil);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_DEPTH24_STENCIL8, $width, $height);
+        glBindFramebuffer(GL_FRAMEBUFFER, $drawn);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, $colour);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, $stencil);
+        $complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) === GL_FRAMEBUFFER_COMPLETE;
+
+        glBindTexture(GL_TEXTURE_2D, $textures[0]);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, $width, $height, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+        glBindFramebuffer(GL_FRAMEBUFFER, $resolved);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, $textures[0], 0);
+        $complete = $complete && (glCheckFramebufferStatus(GL_FRAMEBUFFER) === GL_FRAMEBUFFER_COMPLETE);
+        $results = new OpenGLTarget($width, $height, $drawn, $colour, $stencil, $resolved, $textures[0], $shown);
+
+        if (!$complete) {
+            $this->bridge->logFailure("Painter [{$this->name}] could not make a {$width} x {$height} OpenGL target with 4 samples.");
+            $this->freeOffscreen($results);
+
+            return null;
+        }
+
+        // A target starts transparent, with its stencil 0, as every pass expects to find it.
+        foreach ([$drawn, $resolved] as $framebuffer) {
+            glBindFramebuffer(GL_FRAMEBUFFER, $framebuffer);
+            glDisable(GL_SCISSOR_TEST);
+            glColorMask(true, true, true, true);
+            glStencilMask(0xFF);
+            glClearColor(0.0, 0.0, 0.0, 0.0);
+            glClearStencil(0);
+            glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        }
+
+        return $results;
+    }
+
+    private function unmap(int $address): void
+    {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, $this->memories[$address]);
+        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        glDeleteBuffers(1, [$this->memories[$address]]);
+        unset($this->memories[$address]);
+    }
+
+    private function setStencil(StencilMode $mode): void
+    {
+        if ($mode === StencilMode::NONE) {
+            glDisable(GL_STENCIL_TEST);
+
+            return;
+        }
+
+        glEnable(GL_STENCIL_TEST);
+        glStencilMask(0xFF);
+
+        [$compare, $front, $back] = match ($mode) {
+            StencilMode::NON_ZERO => [GL_ALWAYS, GL_INCR_WRAP, GL_DECR_WRAP],
+            StencilMode::EVEN_ODD => [GL_ALWAYS, GL_INVERT, GL_INVERT],
+            StencilMode::COVER => [GL_NOTEQUAL, GL_ZERO, GL_ZERO],
+        };
+
+        glStencilFunc($compare, 0, 0xFF);
+        glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, $front);
+        glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, $back);
+    }
+
+    /**
+     * The block's bytes in the painter's uniform buffer, at binding point 0.
+     */
+    private function bindValues(string $values): void
+    {
+        $length = strlen($values);
+
+        if ($length > 0) {
+            glBindBuffer(GL_UNIFORM_BUFFER, $this->values);
+            glBufferData(GL_UNIFORM_BUFFER, $length, $values, GL_STREAM_DRAW);
+            glBindBufferRange(GL_UNIFORM_BUFFER, 0, $this->values, 0, $length);
+        }
+    }
+
+    /**
+     * @param array<int, array{0: mixed, 1: ImageFilter, 2: Spread}> $textures
+     */
+    private function bindTextures(array $textures): void
+    {
+        foreach ($textures as $binding => [$native, $filter, $spread]) {
+            glActiveTexture(GL_TEXTURE0 + $binding);
+            glBindTexture(GL_TEXTURE_2D, ($native instanceof OpenGLTarget) ? $native->texture : (int) $native);
+            glBindSampler($binding, $this->sampler($filter, $spread));
+        }
+    }
+
+    /**
+     * Points the layout's attributes into the draw's vertex data, and answers the vertex it starts
+     * at. A mesh that steps by instance starts at its first record through the attributes' offset,
+     * since neither dialect has a base instance.
+     */
+    private function bindVertices(ShaderDraw $draw): int
+    {
+        glBindVertexArray($this->vertex_array);
+
+        foreach ($this->enabled as $location) {
+            glDisableVertexAttribArray($location);
+            glVertexAttribDivisor($location, 0);
+        }
+
+        $this->enabled = [];
+        $layout = $draw->layout;
+
+        if (is_null($layout)) {
+            return $draw->first;
+        }
+
+        $instanced = $layout->step === VertexStep::INSTANCE;
+        $base = 0;
+
+        if (is_int($draw->mesh)) {
+            glBindBuffer(GL_ARRAY_BUFFER, $draw->mesh);
+            $base = $instanced ? $draw->first * $layout->stride : 0;
+        } elseif ($draw->vertices !== '') {
+            glBindBuffer(GL_ARRAY_BUFFER, $this->stream);
+            glBufferData(GL_ARRAY_BUFFER, strlen($draw->vertices), $draw->vertices, GL_STREAM_DRAW);
+        } else {
+            return $draw->first;
+        }
+
+        foreach ($layout->attributes as $attribute) {
+            glEnableVertexAttribArray($attribute->location);
+            $offset = $base + $attribute->offset;
+
+            match ($attribute->format) {
+                VertexFormat::FLOAT => glVertexAttribPointer($attribute->location, 1, GL_FLOAT, false, $layout->stride, $offset),
+                VertexFormat::FLOAT_2 => glVertexAttribPointer($attribute->location, 2, GL_FLOAT, false, $layout->stride, $offset),
+                VertexFormat::FLOAT_3 => glVertexAttribPointer($attribute->location, 3, GL_FLOAT, false, $layout->stride, $offset),
+                VertexFormat::FLOAT_4 => glVertexAttribPointer($attribute->location, 4, GL_FLOAT, false, $layout->stride, $offset),
+                VertexFormat::UBYTE_4_NORMALIZED => glVertexAttribPointer($attribute->location, 4, GL_UNSIGNED_BYTE, true, $layout->stride, $offset),
+                VertexFormat::UINT => glVertexAttribIPointer($attribute->location, 1, GL_UNSIGNED_INT, $layout->stride, $offset),
+            };
+
+            glVertexAttribDivisor($attribute->location, $instanced ? 1 : 0);
+            $this->enabled[] = $attribute->location;
+        }
+
+        return $instanced ? 0 : $draw->first;
+    }
+
+    private function sampler(ImageFilter $filter, Spread $spread): int
+    {
+        $key = "{$filter->name}:{$spread->name}";
+
+        if (!isset($this->samplers[$key])) {
+            $sampled = ($filter === ImageFilter::NEAREST) ? GL_NEAREST : GL_LINEAR;
+            $wrap = match ($spread) {
+                Spread::PAD => GL_CLAMP_TO_EDGE,
+                Spread::REPEAT => GL_REPEAT,
+                Spread::REFLECT => GL_MIRRORED_REPEAT,
+            };
+            glGenSamplers(1, $samplers);
+            glSamplerParameteri($samplers[0], GL_TEXTURE_MIN_FILTER, $sampled);
+            glSamplerParameteri($samplers[0], GL_TEXTURE_MAG_FILTER, $sampled);
+            glSamplerParameteri($samplers[0], GL_TEXTURE_WRAP_S, $wrap);
+            glSamplerParameteri($samplers[0], GL_TEXTURE_WRAP_T, $wrap);
+            $this->samplers[$key] = $samplers[0];
+        }
+
+        return $this->samplers[$key];
+    }
+
+    /**
+     * Reads OpenGL's errors until none is left; false, with each logged, when there was one.
+     */
+    private function drained(string $doing): bool
+    {
+        $results = true;
+
+        for ($i = 0; ($i < 16) && (($error = glGetError()) !== GL_NO_ERROR); $i++) {
+            $results = false;
+            $this->bridge->logFailure("Painter [{$this->name}] had OpenGL report error 0x".dechex($error)." while {$doing}.");
+        }
+
+        return $results;
+    }
+
+    /**
+     * An area in whole pixels, cut to a target of this size, as x, y, width and height; null when
+     * nothing of it is inside. Frames are drawn turned over, so a row's number is OpenGL's own.
+     *
+     * @return array{0: int, 1: int, 2: int, 3: int}|null
+     */
+    private static function region(Rect $area, int $width, int $height): ?array
+    {
+        $left = max(0, (int) floor($area->x));
+        $top = max(0, (int) floor($area->y));
+        $right = min($width, (int) ceil($area->x + $area->width));
+        $bottom = min($height, (int) ceil($area->y + $area->height));
+
+        return (($right > $left) && ($bottom > $top)) ? [$left, $top, $right - $left, $bottom - $top] : null;
+    }
+
+    /**
+     * The name the dialect gives BGRA bytes, which are ARGB8888's on a little-endian machine.
+     */
+    private static function bgra(): int
+    {
+        return OpenGLContext::onDarwin() ? GL_BGRA : GL_BGRA_EXT;
+    }
+
+    /**
+     * The internal format of a texture uploaded from BGRA bytes: OpenGL ES's extension rules it is
+     * BGRA too.
+     */
+    private static function bgraTexture(): int
+    {
+        return OpenGLContext::onDarwin() ? GL_RGBA8 : GL_BGRA_EXT;
+    }
+
+    private static function factor(BlendFactor $factor): int
+    {
+        return match ($factor) {
+            BlendFactor::ZERO => GL_ZERO,
+            BlendFactor::ONE => GL_ONE,
+            BlendFactor::SRC_ALPHA => GL_SRC_ALPHA,
+            BlendFactor::ONE_MINUS_SRC_ALPHA => GL_ONE_MINUS_SRC_ALPHA,
+            BlendFactor::ONE_MINUS_SRC_COLOR => GL_ONE_MINUS_SRC_COLOR,
+        };
+    }
+}

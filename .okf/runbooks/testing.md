@@ -1,25 +1,44 @@
 ---
 type: Runbook
 title: Testing
-description: On the card in a context with no window, pixels read through ext-posi, one test file at a time; nothing presents on glass.
+description: Verify native GLSL translation, offscreen rendering and a separate GLFW window on Topside 0.12.
 resource: tests/
 tags: [opengl, pest]
 status: draft
-generated: { by: claude-sonnet/5.5, at: 2026-12-03T05:20:37Z }
+generated: { by: codex, at: 2026-12-21T19:26:45+00:00 }
 sources:
-  - id: pest
-    resource: tests/Pest.php
-    title: tests/Pest.php
-  - id: card
-    resource: tests/Support/card.php
-    title: tests/Support/card.php
+  - id: test
+    resource: tests/Unit/OpenGLPainterTest.php
+    title: OpenGLPainterTest
+  - id: fixtures
+    resource: tests/Fixtures/
+    title: scene-check.php, routed-scenes.php, shaders/
+  - id: ci
+    resource: .github/workflows/tests.yml
+    title: tests.yml
 ---
+# Offscreen suite
 
-# Steps
+Load opengl, glslang, spirv_cross, blend2d and posi from the 0.12 line. Use the same PHP configuration for child processes. Install DejaVu Sans on Linux. The macOS fixture uses the system Helvetica collection. From the checkout root, run the following in a fresh workbench for each PHP build.
 
-* `tests/Pest.php` gives every test a framework core with topside and this package registered, `opengl` named in `gpu.default`. A machine that makes no OpenGL context skips the suite.
-* Every test draws on the card in the driver's own context, with no window. A second context of the driver's own stands for one a window's owner lends (`lentContext()`): its device is another device, and `present()` into it answers false, since it has no image. Pixels are read at chosen points: `pixel()` copies one pixel of `read()`'s memory into memory ext-posi holds (`memcpy`) and reads it there. Vertices and pixels a test hands over are written by ext-posi (`posi_mem_alloc`, `posi_mem_write`) and freed after the test. A test that needs ext-posi is skipped, naming it, where it is not loaded.
-* The suite's shaders are in `tests/Shaders`; see [Driver](/architecture/driver.md).
-* Workbench, never the repo root: copy the package without `vendor/`, `.git`, lock files and the deprecated folders beside a `git archive` of topside, versioned `0.11.99`, and a link to the framework; add both as path repositories and `composer update`.
-* A change is checked by the one test file it touches: `XDEBUG_MODE=off zhp -d pcov.enabled=0 -d memory_limit=128M vendor/bin/pest tests/Unit/<File>.php`.
-* After: delete the workbench. The repo keeps no `vendor/` and no lock file.
+```bash
+workbench="$(mktemp -d)"
+cp -R composer.json phpunit.xml src config tests "$workbench/"
+cd "$workbench"
+composer update --prefer-stable --no-interaction --no-progress
+php -d memory_limit=128M vendor/bin/pest --ci
+```
+
+The reference compiler translates the GLSL 450 stages through SPIR-V into GLSL 4.10 or ES 3.00. Disable the 420pack extension and reflect binding names for the linked program. The suite draws the shared scenes and a custom instanced shader with three textures including a capture. The text fixture shapes a line with Blend2D and compares OpenGL's masked output to direct Blend2D pixels within one level per channel.
+
+Linux ZTS with ext-parallel also runs the shared scenes and text on a painting thread. The thread test skips on NTS and macOS. To check Mesa's software path on Linux, set `LIBGL_ALWAYS_SOFTWARE=1`.
+
+# One window
+
+Only with Angel's go-ahead, run `php -d memory_limit=128M vendor/bin/pest tests/Feature/OpenGLOnWindowTest.php` alone in the workbench with ext-glfw and a desktop session. Also load ext-appkit on macOS. GLFW creates a window with no client API. Topside attaches the measured native handle and the painter creates its own context. Check repeated presentation, re-preparation and release. Discard the workbench after testing.
+
+# CI
+
+The three Ubuntu 24.04 jobs use PHP 8.4, 8.5 and 8.6 NTS. Each extracts the signed APT packages for its PHP series into runner storage and verifies every module before Composer. CI uses surfaceless Mesa and published Topside dependencies.
+
+A main push can reuse the latest successful default-branch push for the same workflow and exact commit only if the latest matching run succeeded. Missing or uncertain results run fresh tests. Pull requests and manual dispatches run the full matrix. Superseded runs cancel within each event and ref. Tag pushes skip tests.

@@ -1,67 +1,83 @@
-# jovian/venusian-opengl
+# jovian/topside-opengl
 
-The `opengl` GPU driver for Venusian topside: a device for each OpenGL context, the driver's own with no window or one lent with its window, its textures, buffers, shaders, pipelines and passes, through ext-opengl.
+Render [Venusian Topside](https://github.com/VenusianPHP/topside) command buffers and custom meshes into memory or onto a window. The `opengl` painter uses OpenGL ES 3.0 on Linux and OpenGL 4.1 core on macOS.
 
 ## Requirements
 
-- PHP 8.4 and ext-opengl ^0.11.0. On macOS the driver's own context is CGL with OpenGL 4.1 core; on Linux it is EGL with OpenGL ES 3.0 on a surfaceless display.
-- The test suite also needs ext-posi, and the package does not. ext-posi writes the memory a test hands over as an address and reads the pixels `read()` answers; it is in `require-dev` and `suggest`, never `require`. A test that needs it is skipped where it is not loaded.
+- PHP `~8.4.27 || ^8.5.12`, including PHP 8.6, with [ext-opengl](https://github.com/php-io-extensions/opengl) `^0.12.0`.
+- On Linux, EGL and a GLES context supporting `GL_EXT_texture_format_BGRA8888` and `GL_EXT_read_format_bgra`. Offscreen painting works with surfaceless Mesa.
+- On macOS, [ext-appkit](https://github.com/php-io-extensions/appkit) 0.12 for window targets. Offscreen painting uses CGL.
+- Application shader sets in the target dialect, or registered compilers that can translate them. The test shaders are for verification only.
 
 ## Install
 
-```
-composer require jovian/venusian-opengl
+Choose the extension that matches your PHP series and thread mode. These examples use PHP 8.4 NTS.
+
+| Platform | Command |
+|---|---|
+| Debian or Ubuntu with the [APT repository](https://github.com/php-io-extensions/apt) configured | `sudo apt install php8.4-opengl` |
+| macOS with [Homebrew](https://github.com/php-io-extensions/homebrew-tap) | `brew install php-io-extensions/tap/php8.4-opengl` |
+
+Check the CLI module and install the package in your Topside application when the Composer release is available.
+
+```bash
+php --ri opengl
+composer require jovian/topside-opengl:^0.12.0
 ```
 
-The provider is discovered through `extra.venusian.providers` and registers the `opengl` driver with topside's GPU component.
+Venusian discovers [OpenGLServiceProvider](src/Providers/OpenGLServiceProvider.php) through Composer. Set `DEFAULT_PAINTING_ENGINE=opengl` and register your shader sets in `painting.shaders`. Select `whole` or `lazily` for each set. Configure `painting.compilers` for source translation and `painting.text` for glyph masks if needed. The application chooses those drivers independently.
 
 ## Usage
 
-With `GPU_DRIVER=opengl`, topside's `Gpu` gives a device on a context of the driver's own, with no window:
+Once Topside's painting service is running, prepare a painter on an attached shader surface and submit a frame through the application event loop.
 
 ```php
-use Surface\Gpu\Gpu;
-use Surface\Gpu\PassSpec;
-use Surface\Gpu\TextureSpec;
-use Surface\NutsAndBolts\Color;
-use Surface\NutsAndBolts\FormatSpec;
-use Surface\Contracts\Gpu\TextureUse;
-use Surface\Contracts\Gpu\TextureFormat;
+use Surface\Drawing\CommandBuffer;
+use Surface\Painting\Painting;
 
-$device = Gpu::device();
-$texture = $device->texture(new TextureSpec(320, 240, TextureFormat::RGBA8, [TextureUse::TARGET]));
+$painter = Painting::painter('main');
+if (!$painter?->prepareOn($surface)) {
+    throw new RuntimeException('Could not prepare the OpenGL surface.');
+}
 
-$commands = $device->commands();
-$commands->render(new PassSpec($texture, clear: new Color(1.0, 0.5, 0.0, 1.0)))->end();
-$commands->submit();
-
-$memory = $device->read($texture, FormatSpec::rgba8Premultiplied());   // a PixelMemory, top row first
+$frame = new CommandBuffer();
+$frame->paint(0xFF112233);
+$frame->fillRect(40.0, 40.0, 120.0, 80.0, 0xFFFFCC00);
+$frame->finish();
+$result = $loop->await($painter->submit($frame));
 ```
 
-A shader is handed over in GLSL, named `glsl` on macOS (`#version 410 core`) and `essl` on Linux (`#version 300 es`); its entry point is `main`. Every vertex stage ends by negating `gl_Position.y`, which makes a target's first row its top, as on the other drivers:
+For offscreen output, prepare a separate painter with `prepare($geometry, $format)`. Read `memory()` after a successful frame. A window painter presents directly and returns no pixel memory.
 
-```glsl
-gl_Position.y = -gl_Position.y;
+A painter also draws with a shader of the caller's own, through `DrawsMeshes`: `mesh()`, `draw()`, `capture()`, `offscreen()` and `into()`.
+
+## Config
+
+`config/opengl.php`, merged under `painting.libraries.opengl`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `language` | `glsl-410` on macOS, `glsl-es-300` on Linux (`OPENGL_SHADING_LANGUAGE`) | the name the application's shaders and compilers give the context's shading language |
+
+## Behaviour
+
+- **Names for bindings.** GLSL 4.10 and GLSL ES 3.00 have no binding qualifier. A source carries the name of the block or sampler at each binding in `ShaderSource::$bindings`. Provide these names in hand-written sources and preserve them during translation. The painter tells a linked program its bindings by those names.
+- **Contexts.** A painter makes one context with its first target and keeps it until it is released: CGL or surfaceless EGL offscreen; an `NSOpenGLContext` on a view, or an EGL window surface on an X11 window or a Wayland surface. A painter is prepared offscreen or on windows of one display for its whole life; another place is refused and logged.
+- **Targets.** A frame is drawn four samples to a pixel into `GL_RGBA8` and `GL_DEPTH24_STENCIL8` renderbuffers and resolved into a texture. Offscreen, the resolved frame is read as BGRA into the memory the painter was prepared into, as ARGB8888 or XRGB8888 with no conversion.
+- **Memory.** Prepared with none, the painter lends a buffer it keeps mapped.
+- **On a window.** A surface whose API name is null or `opengl`, with a `COCOA_WINDOW`, `COCOA_VIEW`, `X11_WINDOW` or `WAYLAND_SURFACE` handle. A frame is shown by a blit into the window's framebuffer and a swap; nothing is paced. A `COCOA_LAYER` is refused: a plain layer takes no OpenGL context.
+- **Text.** The painter opens no font. The library `config.painting.text` names sets the text, for example `blend2d`, and its own painter makes each line a mask that is drawn with the `MASK` role's shader. A colour glyph is drawn in the line's colour. Text whose scale or rotation changes every frame is made again every frame.
+- **Threads.** On Linux painters may run on a painting thread. On macOS they stay on the main thread. They never run in a worker process.
+- **Blend modes.** NORMAL, SCREEN and ADD; every other mode draws as NORMAL and is logged once, as topside's shader painter rules.
+- **Refusals.** A draw whose role has no shader draws nothing and is logged once. A shader the driver cannot compile or link is logged with its info log.
+
+## Testing
+
+The offscreen suite needs the 0.12 releases of `ext-opengl`, `ext-glslang`, `ext-spirv_cross`, `ext-blend2d` and `ext-posi`. On Ubuntu install `fonts-dejavu-core`. In a disposable checkout run
+
+```bash
+composer install
+php -d memory_limit=128M vendor/bin/pest --ci
 ```
 
-| What a shader binds | Its name in GLSL |
-|---|---|
-| texture slot n of the vertex stage, with its sampler | `uniform sampler2D vertex_texture_n;` |
-| texture slot n of the fragment stage, with its sampler | `uniform sampler2D fragment_texture_n;` |
-| uniform-block slot n of the vertex stage | `layout(std140) uniform vertex_uniforms_n { ... };` |
-| uniform-block slot n of the fragment stage | `layout(std140) uniform fragment_uniforms_n { ... };` |
-| vertex attribute at location n | `layout(location = n) in ...;` |
-
-`Gpu::target($context)` answers the target for a context a window's owner lends while it is current: a `CGLContextObj` on macOS, an `EGLContext` on Linux. Its device is a device on that context, and the same target is answered for the same context while it lives. On Linux `present()` copies what fits of the texture into the window, its first row at the window's top, and swaps. On macOS no call ext-opengl binds answers a lent context's drawable size, so `present()` answers false when the context has no image and otherwise throws a `GpuException` naming that question.
-
-## Earlier code
-
-The package's earlier engines and their shaders and tests are kept in `deprecated/`, `deprecated2/` and `deprecated3/`. None is autoloaded or run.
-
-## Security
-
-See [SECURITY.md](SECURITY.md).
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+The [testing runbook](.okf/runbooks/testing.md) covers Linux painting threads and the separate GLFW window test. See [SECURITY.md](SECURITY.md) for private reporting and [LICENSE](LICENSE) for the MIT license.
