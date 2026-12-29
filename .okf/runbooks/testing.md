@@ -29,9 +29,11 @@ composer update --prefer-stable --no-interaction --no-progress
 php -d memory_limit=128M vendor/bin/pest --ci
 ```
 
-The reference compiler translates the GLSL 450 stages through SPIR-V into GLSL 4.10 or ES 3.00. Disable the 420pack extension and reflect binding names for the linked program. The suite draws the shared scenes and a custom instanced shader with three textures including a capture. The text fixture shapes a line with Blend2D and compares OpenGL's masked output to direct Blend2D pixels within one level per channel.
+The reference compiler translates the GLSL 450 stages through SPIR-V into GLSL 4.10 or ES 3.00. Disable the 420pack extension, set the depth fix-up and reflect binding names for the linked program. The suite draws the shared scenes and a custom instanced shader with three textures including a capture. The text fixture shapes a line with Blend2D and compares OpenGL's masked output to direct Blend2D pixels within one level per channel.
 
-Linux ZTS with ext-parallel also runs the shared scenes and text on a painting thread. The thread test skips on NTS and macOS. To check Mesa's software path on Linux, set `LIBGL_ALWAYS_SOFTWARE=1`.
+With depth asked for, the suite draws the scenes again and a caller's own shader that tests depth, culls by facing and draws through indices. A package's drawer draws a mesh inline. Targets of a caller's own shape are drawn into and read back: a size, two colours, depth that is read, a target kept, and values past one; and a drawer's own target is shown at twice its size.
+
+Linux ZTS with ext-parallel also runs four tests on a painting thread: the shared scenes and text, a shader set taken by promise, the drawer, and the drawer's own target. They skip on NTS and macOS. To check Mesa's software path on Linux, set `LIBGL_ALWAYS_SOFTWARE=1`.
 
 # One window
 

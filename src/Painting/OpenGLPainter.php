@@ -6,17 +6,24 @@ use Surface\Painting\Shading\ShaderDraw;
 use Surface\Painting\Shading\ShaderPainter;
 use Surface\Contracts\Drawing\PixelFormat;
 use Surface\Contracts\Drawing\PixelMemory;
+use Surface\Contracts\Drawing\MemorySpan;
 use Surface\Contracts\Drawing\NativeHandle;
 use Surface\Contracts\Drawing\Commands\Rect;
 use Surface\Contracts\Drawing\Commands\Image;
 use Surface\Contracts\Drawing\Commands\Spread;
 use Surface\Contracts\Drawing\Commands\ImageFilter;
+use Surface\Contracts\Painting\Shading\Winding;
+use Surface\Contracts\Painting\Shading\CullMode;
 use Surface\Contracts\Painting\Shading\VertexStep;
+use Surface\Contracts\Painting\Shading\IndexFormat;
 use Surface\Contracts\Painting\Shading\BlendFactor;
 use Surface\Contracts\Painting\Shading\StencilMode;
+use Surface\Contracts\Painting\Shading\DepthCompare;
 use Surface\Contracts\Painting\Shading\ShaderSource;
 use Surface\Contracts\Painting\Shading\VertexFormat;
 use Surface\Contracts\Painting\Shading\VertexLayout;
+use Surface\Contracts\Painting\Shading\TargetShape;
+use Surface\Contracts\Painting\Shading\TextureFormat;
 
 /**
  * Paints with OpenGL: the hooks a shader painter asks for, written for the calls OpenGL 4.1 core and
@@ -31,7 +38,7 @@ class OpenGLPainter extends ShaderPainter
     private ?OpenGLContext $context = null;
 
     /** The target of the pass that is open. */
-    private ?OpenGLTarget $target = null;
+    private OpenGLTarget|OpenGLShapedTarget|null $target = null;
 
     /** The one vertex array a core context needs, and the attributes enabled on it. */
     private int $vertex_array = 0;
@@ -49,12 +56,17 @@ class OpenGLPainter extends ShaderPainter
     /** @var array<int, int> the buffers kept mapped behind memory made for a frame, by address */
     private array $memories = [];
 
+    /** Whether the application asked for depth, read once: depth is then cleared with colour and set for each draw. */
+    private readonly bool $depth;
+
     public function __construct(
         string $name,
         OpenGLPaintingBridge $bridge,
         private readonly string $language,
     ) {
         parent::__construct($name, $bridge);
+
+        $this->depth = $bridge->asksForDepth();
     }
 
     public function release(): static
@@ -105,6 +117,20 @@ class OpenGLPainter extends ShaderPainter
      * With every frame drawn turned over, a target is sampled as an image is.
      */
     protected function rendersBottomUp(): bool
+    {
+        return false;
+    }
+
+    protected function takesDrawState(): bool
+    {
+        return true;
+    }
+
+    /**
+     * OpenGL clips depth from -1. A portable shader's 0 to 1 is mapped onto it by the compiler that
+     * writes its GLSL; this is the space a shader written in GLSL by hand is clipped in.
+     */
+    protected function clipSpaceDepthFromZero(): bool
     {
         return false;
     }
@@ -234,6 +260,158 @@ class OpenGLPainter extends ShaderPainter
         }
     }
 
+    /**
+     * The largest side is the smaller of what OpenGL holds in a texture and in a viewport. The most
+     * colours is the fewest of what it attaches, what it writes in one draw, and the eight attachment
+     * points it names.
+     */
+    protected function targetLimits(): array
+    {
+        if (!$this->current()) {
+            return ['side' => 0, 'colors' => 0];
+        }
+
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, $texture);
+        glGetIntegerv(GL_MAX_VIEWPORT_DIMS, $viewport);
+        glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, $attached);
+        glGetIntegerv(GL_MAX_DRAW_BUFFERS, $written);
+
+        return [
+            'side' => min($texture[0], $viewport[0], $viewport[1]),
+            'colors' => min($attached[0], $written[0], count(self::attachments())),
+        ];
+    }
+
+    /**
+     * A texture for each colour in the format asked, and depth and stencil in a texture when the depth
+     * is read and in a renderbuffer when not. With four samples the one colour and the depth and
+     * stencil are renderbuffers, and the colour resolves into a texture at each pass's end. Null,
+     * logged, when OpenGL calls a framebuffer incomplete: a format this context does not draw into.
+     */
+    protected function makeShapedTarget(TargetShape $shape): mixed
+    {
+        if (!$this->current()) {
+            return null;
+        }
+
+        // What OpenGL calls each format: the texture's, the pixels', and their type.
+        $formats = array_map(fn (TextureFormat $format): array => match ($format) {
+            TextureFormat::BGRA_8 => [GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE],
+            TextureFormat::RGBA_16_FLOAT => [GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT],
+            TextureFormat::R_8 => [GL_R8, GL_RED, GL_UNSIGNED_BYTE],
+        }, $shape->colors);
+        $resolves = $shape->samples > 1;
+        $count = count($formats);
+        $this->drained('before a target was made');
+
+        glGenFramebuffers($resolves ? 2 : 1, $framebuffers);
+        glGenTextures($count + ($shape->reads_depth ? 1 : 0), $textures);
+        $renderbuffers = [];
+        $drawn = $framebuffers[0];
+        $resolved = $framebuffers[1] ?? 0;
+        $depth_texture = $shape->reads_depth ? $textures[$count] : 0;
+        $colours = array_slice($textures, 0, $count);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+
+        foreach ($formats as $index => [$internal, $pixels, $type]) {
+            glBindTexture(GL_TEXTURE_2D, $colours[$index]);
+            glTexImage2D(GL_TEXTURE_2D, 0, $internal, $shape->width, $shape->height, 0, $pixels, $type, null);
+        }
+
+        glBindFramebuffer(GL_FRAMEBUFFER, $drawn);
+
+        if ($resolves) {
+            glGenRenderbuffers(2, $renderbuffers);
+            glBindRenderbuffer(GL_RENDERBUFFER, $renderbuffers[0]);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, $shape->samples, $formats[0][0], $shape->width, $shape->height);
+            glBindRenderbuffer(GL_RENDERBUFFER, $renderbuffers[1]);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, $shape->samples, GL_DEPTH24_STENCIL8, $shape->width, $shape->height);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, $renderbuffers[0]);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, $renderbuffers[1]);
+        } else {
+            foreach ($colours as $index => $texture) {
+                glFramebufferTexture2D(GL_FRAMEBUFFER, self::attachments()[$index], GL_TEXTURE_2D, $texture, 0);
+            }
+
+            if ($shape->reads_depth) {
+                glBindTexture(GL_TEXTURE_2D, $depth_texture);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, $shape->width, $shape->height, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, null);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, $depth_texture, 0);
+            } else {
+                glGenRenderbuffers(1, $renderbuffers);
+                glBindRenderbuffer(GL_RENDERBUFFER, $renderbuffers[0]);
+                glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, $shape->width, $shape->height);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, $renderbuffers[0]);
+            }
+
+            // A draw writes every colour: its fragment output at location N goes to colour N.
+            glDrawBuffers($count, array_slice(self::attachments(), 0, $count));
+        }
+
+        $complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) === GL_FRAMEBUFFER_COMPLETE;
+
+        if ($resolves) {
+            glBindFramebuffer(GL_FRAMEBUFFER, $resolved);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, $colours[0], 0);
+            $complete = $complete && (glCheckFramebufferStatus(GL_FRAMEBUFFER) === GL_FRAMEBUFFER_COMPLETE);
+        }
+
+        $results = new OpenGLShapedTarget($shape->width, $shape->height, $shape->samples, $shape->depth, $drawn, $resolved, $colours, $depth_texture, $renderbuffers);
+        $complete = $this->drained('making a target') && $complete;
+
+        if ($complete) {
+            // A target starts with nothing in any colour, its stencil 0 and its depth at the far value.
+            foreach (array_filter([$drawn, $resolved]) as $framebuffer) {
+                glBindFramebuffer(GL_FRAMEBUFFER, $framebuffer);
+                glDisable(GL_SCISSOR_TEST);
+                glColorMask(true, true, true, true);
+                glStencilMask(0xFF);
+                glClearColor(0.0, 0.0, 0.0, 0.0);
+                glClearStencil(0);
+                glClear($this->clearedBuffers(true));
+            }
+        } else {
+            $names = implode(', ', array_map(fn (TextureFormat $format) => $format->name, $shape->colors));
+            $this->bridge->logFailure("Painter [{$this->name}] could not make a {$shape->width} x {$shape->height} OpenGL target of [{$names}] with {$shape->samples} samples: this context does not draw into it.");
+            $this->freeShapedTarget($results);
+            $results = null;
+        }
+
+        // Making it bound its framebuffers: the pass that is open, if one is, draws into its own again.
+        if (!is_null($this->target)) {
+            glBindFramebuffer(GL_FRAMEBUFFER, $this->target->drawn);
+        }
+
+        return $results;
+    }
+
+    protected function freeShapedTarget(mixed $target): void
+    {
+        if (($target instanceof OpenGLShapedTarget) && $this->current()) {
+            $framebuffers = array_values(array_filter([$target->drawn, $target->resolved]));
+            $textures = array_values(array_filter([...$target->textures, $target->depth_texture]));
+            glDeleteFramebuffers(count($framebuffers), $framebuffers);
+            glDeleteTextures(count($textures), $textures);
+
+            if (!empty($target->renderbuffers)) {
+                glDeleteRenderbuffers(count($target->renderbuffers), $target->renderbuffers);
+            }
+        }
+    }
+
+    protected function shapedTargetColor(mixed $target, int $index): mixed
+    {
+        return ($target instanceof OpenGLShapedTarget) ? ($target->textures[$index] ?? null) : null;
+    }
+
+    /**
+     * A texture of depth and stencil is read as its depth.
+     */
+    protected function shapedTargetDepth(mixed $target): mixed
+    {
+        return (($target instanceof OpenGLShapedTarget) && ($target->depth_texture !== 0)) ? $target->depth_texture : null;
+    }
+
     protected function makeTexture(Image $image): mixed
     {
         if ($image->format() !== PixelFormat::ARGB8888) {
@@ -266,15 +444,12 @@ class OpenGLPainter extends ShaderPainter
 
     protected function makeMesh(string $data, VertexLayout $layout): mixed
     {
-        if (!$this->current()) {
-            return null;
-        }
+        return $this->buffer($data);
+    }
 
-        glGenBuffers(1, $buffers);
-        glBindBuffer(GL_ARRAY_BUFFER, $buffers[0]);
-        glBufferData(GL_ARRAY_BUFFER, strlen($data), $data, GL_STATIC_DRAW);
-
-        return $buffers[0];
+    protected function makeMeshFrom(MemorySpan $data, VertexLayout $layout): mixed
+    {
+        return $this->buffer($data);
     }
 
     protected function freeMesh(mixed $mesh): void
@@ -282,6 +457,26 @@ class OpenGLPainter extends ShaderPainter
         if (is_int($mesh) && $this->current()) {
             glDeleteBuffers(1, [$mesh]);
         }
+    }
+
+    protected function makeIndices(string|MemorySpan $data, IndexFormat $format): mixed
+    {
+        return $this->buffer($data);
+    }
+
+    protected function freeIndices(mixed $indices): void
+    {
+        $this->freeMesh($indices);
+    }
+
+    protected function writeMesh(mixed $mesh, string|MemorySpan $data, int $offset): bool
+    {
+        return $this->writeBuffer($mesh, $data, $offset);
+    }
+
+    protected function writeIndices(mixed $indices, string|MemorySpan $data, int $offset): bool
+    {
+        return $this->writeBuffer($indices, $data, $offset);
     }
 
     /**
@@ -322,7 +517,7 @@ class OpenGLPainter extends ShaderPainter
 
     protected function beginPass(mixed $target, array $clear): bool
     {
-        if (!($target instanceof OpenGLTarget) || !$this->current()) {
+        if (!(($target instanceof OpenGLTarget) || ($target instanceof OpenGLShapedTarget)) || !$this->current()) {
             $this->bridge->logFailure("Painter [{$this->name}] could not open an OpenGL pass: its context is gone.");
 
             return false;
@@ -339,6 +534,7 @@ class OpenGLPainter extends ShaderPainter
             glStencilMask(0xFF);
             glClearColor(0.0, 0.0, 0.0, 0.0);
             glClearStencil(0);
+            $cleared = $this->clearedBuffers(($target instanceof OpenGLShapedTarget) ? $target->depth : $this->depth);
             glEnable(GL_SCISSOR_TEST);
 
             foreach ($clear as $area) {
@@ -346,7 +542,7 @@ class OpenGLPainter extends ShaderPainter
 
                 if (!is_null($region)) {
                     glScissor(...$region);
-                    glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+                    glClear($cleared);
                 }
             }
         }
@@ -367,6 +563,12 @@ class OpenGLPainter extends ShaderPainter
         }
 
         glDisable(GL_SCISSOR_TEST);
+
+        // With one sample a target of a caller's shape was drawn straight into the textures that are read.
+        if ($target->resolved === 0) {
+            return;
+        }
+
         glBindFramebuffer(GL_READ_FRAMEBUFFER, $target->drawn);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, $target->resolved);
         glBlitFramebuffer(0, 0, $target->width, $target->height, 0, 0, $target->width, $target->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -398,9 +600,25 @@ class OpenGLPainter extends ShaderPainter
         );
         glColorMask($draw->writes_color, $draw->writes_color, $draw->writes_color, $draw->writes_color);
         $this->setStencil($draw->stencil);
+        $this->setDepth($draw);
+        $this->setFacing($draw);
         $this->bindValues($draw->values);
         $this->bindTextures($draw->textures);
         $start = $this->bindVertices($draw);
+
+        if (is_int($draw->indices) && !is_null($draw->index_format)) {
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, $draw->indices);
+            glDrawElementsInstanced(
+                GL_TRIANGLES,
+                $draw->count,
+                ($draw->index_format === IndexFormat::UINT_16) ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
+                $draw->first * $draw->index_format->bytes(),
+                $draw->instances,
+            );
+
+            return;
+        }
+
         glDrawArraysInstanced($draw->strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES, $start, $draw->count, $draw->instances);
     }
 
@@ -519,7 +737,7 @@ class OpenGLPainter extends ShaderPainter
             return null;
         }
 
-        // A target starts transparent, with its stencil 0, as every pass expects to find it.
+        // A target starts transparent, with its stencil 0 and any depth at the far value, as every pass expects to find it.
         foreach ([$drawn, $resolved] as $framebuffer) {
             glBindFramebuffer(GL_FRAMEBUFFER, $framebuffer);
             glDisable(GL_SCISSOR_TEST);
@@ -527,7 +745,7 @@ class OpenGLPainter extends ShaderPainter
             glStencilMask(0xFF);
             glClearColor(0.0, 0.0, 0.0, 0.0);
             glClearStencil(0);
-            glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+            glClear($this->clearedBuffers($this->depth));
         }
 
         return $results;
@@ -540,6 +758,112 @@ class OpenGLPainter extends ShaderPainter
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         glDeleteBuffers(1, [$this->memories[$address]]);
         unset($this->memories[$address]);
+    }
+
+    /**
+     * A buffer holding a copy of the data, which OpenGL reads from the string or from the span's
+     * address. It is filled as a vertex buffer whatever it is for: an index buffer's own binding
+     * belongs to the vertex array, and a buffer keeps no kind.
+     */
+    private function buffer(string|MemorySpan $data): ?int
+    {
+        if (!$this->current()) {
+            return null;
+        }
+
+        glGenBuffers(1, $buffers);
+        glBindBuffer(GL_ARRAY_BUFFER, $buffers[0]);
+        glBufferData(
+            GL_ARRAY_BUFFER,
+            is_string($data) ? strlen($data) : $data->length,
+            is_string($data) ? $data : $data->address,
+            GL_STATIC_DRAW,
+        );
+
+        return $buffers[0];
+    }
+
+    /**
+     * OpenGL keeps the write in order with the draws around it.
+     */
+    private function writeBuffer(mixed $buffer, string|MemorySpan $data, int $offset): bool
+    {
+        if (!is_int($buffer) || !$this->current()) {
+            return false;
+        }
+
+        glBindBuffer(GL_ARRAY_BUFFER, $buffer);
+        glBufferSubData(
+            GL_ARRAY_BUFFER,
+            $offset,
+            is_string($data) ? strlen($data) : $data->length,
+            is_string($data) ? $data : $data->address,
+        );
+
+        return true;
+    }
+
+    /**
+     * What a clear clears: depth with the rest when the application asked for it, and the mask then
+     * lets it be written. A context starts with a clear depth of 1, the far value, and this one is the
+     * painter's own.
+     */
+    private function clearedBuffers(bool $depth): int
+    {
+        if (!$depth) {
+            return GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
+        }
+
+        glDepthMask(true);
+
+        return GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | GL_DEPTH_BUFFER_BIT;
+    }
+
+    /**
+     * OpenGL writes depth only where it tests it, so a draw that writes and compares nothing is tested
+     * with ALWAYS.
+     */
+    private function setDepth(ShaderDraw $draw): void
+    {
+        // A target of a caller's shape has depth of its own, whatever the frame has.
+        $has_depth = ($this->target instanceof OpenGLShapedTarget) ? $this->target->depth : $this->depth;
+
+        if (!$has_depth || (($draw->depth === DepthCompare::ALWAYS) && !$draw->writes_depth)) {
+            glDisable(GL_DEPTH_TEST);
+
+            return;
+        }
+
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask($draw->writes_depth);
+        glDepthFunc(match ($draw->depth) {
+            DepthCompare::ALWAYS => GL_ALWAYS,
+            DepthCompare::NEVER => GL_NEVER,
+            DepthCompare::LESS => GL_LESS,
+            DepthCompare::LESS_OR_EQUAL => GL_LEQUAL,
+            DepthCompare::EQUAL => GL_EQUAL,
+            DepthCompare::NOT_EQUAL => GL_NOTEQUAL,
+            DepthCompare::GREATER_OR_EQUAL => GL_GEQUAL,
+            DepthCompare::GREATER => GL_GREATER,
+        });
+    }
+
+    /**
+     * A frame is drawn turned over, so what runs counter-clockwise in the picture runs clockwise for
+     * OpenGL. A draw that culls nothing keeps OpenGL's own default, which the stencil's two faces go by.
+     */
+    private function setFacing(ShaderDraw $draw): void
+    {
+        if ($draw->cull === CullMode::NONE) {
+            glDisable(GL_CULL_FACE);
+            glFrontFace(GL_CCW);
+
+            return;
+        }
+
+        glEnable(GL_CULL_FACE);
+        glCullFace(($draw->cull === CullMode::BACK) ? GL_BACK : GL_FRONT);
+        glFrontFace(($draw->front === Winding::COUNTER_CLOCKWISE) ? GL_CW : GL_CCW);
     }
 
     private function setStencil(StencilMode $mode): void
@@ -695,6 +1019,19 @@ class OpenGLPainter extends ShaderPainter
         $bottom = min($height, (int) ceil($area->y + $area->height));
 
         return (($right > $left) && ($bottom > $top)) ? [$left, $top, $right - $left, $bottom - $top] : null;
+    }
+
+    /**
+     * The attachment point of each colour a target holds, in order.
+     *
+     * @return list<int>
+     */
+    private static function attachments(): array
+    {
+        return [
+            GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3,
+            GL_COLOR_ATTACHMENT4, GL_COLOR_ATTACHMENT5, GL_COLOR_ATTACHMENT6, GL_COLOR_ATTACHMENT7,
+        ];
     }
 
     /**

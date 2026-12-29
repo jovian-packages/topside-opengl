@@ -18,7 +18,10 @@ use Jovian\Graphics\OpenGL\Tests\Fixtures\SceneProvider;
 use Jovian\Graphics\OpenGL\Tests\Fixtures\TextLine;
 use Surface\Contracts\Drawing\Commands\FontSource;
 
-function makeOpenGLApp(?object $log = null): RenderedInstance
+/**
+ * @param array<string, string> $drawers config.painting.drawers, there before any provider reads it
+ */
+function makeOpenGLApp(?object $log = null, array $drawers = []): RenderedInstance
 {
     $root = dirname(__DIR__, 2);
     $app = new RenderedInstance($root);
@@ -28,6 +31,7 @@ function makeOpenGLApp(?object $log = null): RenderedInstance
     $app['config']['painting.compilers'] = ['reference'];
     $app['config']['painting.shader-compilers.reference.provider'] = SceneProvider::class;
     $app['config']['painting.shader-cache'] = null;
+    $app['config']['painting.drawers'] = $drawers;
 
     if (!is_null($log)) {
         $app->registerInstance('log', $log);

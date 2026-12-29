@@ -1,5 +1,13 @@
 # Log
 
+## 2026-12-28
+
+* **0.12.1** in composer.json, for ext-opengl 0.12.1, which binds `glDepthFunc` and `glDepthMask`, and Topside 0.12.3: `venusian-surface/*` at ^0.12.3, `venusian-voyager/*` and the framework at ^0.12.1, ext-blend2d and ext-posi ^0.12.1. It installs once both are published.
+* **Depth, facing, indices.** The painter takes a draw's depth compare and write, cull mode and winding, draws through indices, makes a mesh or index set from memory by address, and writes over one in place. With depth not asked for, targets and draws are as they were. [painter](architecture/painter.md)
+* **Targets of a caller's shape.** The painter makes a target of a stated size with a format for each colour, depth of its own, depth a later draw reads, and 1 or 4 samples. It needs the constants ext-opengl 0.12.1 gained for it: the colour attachments past the first, the two limits on colours written, and the depth and stencil texture pair. Two tests, pixels read back: a 32 by 20 target shown hard-edged on a 64 by 40 frame, two colours written by one draw, depth written and read back, a four-sample target entered twice and kept, and a value of 2 that floats keep and bytes do not; and a drawer doing the first where the painter runs, inline and on a painting thread. On the local Topside, with ext-opengl built from source: 9 passed and 4 skipped on a Mac, PHP 8.4 ZTS, OpenGL 4.1; 13 passed on `jetson-zts`, PHP 8.4 ZTS, over OpenGL ES; 9 passed and 4 skipped on `gamingpc`, PHP 8.4 NTS, over OpenGL ES. The skips are the painting-thread tests.
+* **A package's drawer** draws a mesh between two filled rectangles of a recording, inline and on a painting thread, with no change to the painter for it.
+* **Tests.** Six added, with pixels read back: every shared scene with depth asked for; depth, the near plane, facing, indices, memory and writing over; a texture read hard-edged and smooth; a shader set taken by promise on a painting thread; and the drawer on each route. Turning the winding, leaving out the depth fix-up, the depth clear or the index offset each fails them. Mac, PHP 8.4 ZTS, OpenGL 4.1: 7 passed, the 3 on a thread skipped. `jetson-zts`, PHP 8.4 ZTS, OpenGL ES, NVIDIA: 10 passed. `gamingpc`, PHP 8.4 NTS, OpenGL ES, NVIDIA: 7 passed, 3 skipped. All against the local Topside 0.12.3 and ext-opengl 0.12.1. [testing](runbooks/testing.md)
+
 ## 2026-12-21
 
 * **Independent fixtures** use native shader translation, Blend2D and GLFW. Three Ubuntu jobs verify all five offscreen extensions. The fnk Pi passed three tests on each NTS line and four on PHP 8.6 ZTS. macOS PHP 8.4 passed three offscreen tests and the separate window test. See [testing](runbooks/testing.md).

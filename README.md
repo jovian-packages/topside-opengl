@@ -49,7 +49,7 @@ $result = $loop->await($painter->submit($frame));
 
 For offscreen output, prepare a separate painter with `prepare($geometry, $format)`. Read `memory()` after a successful frame. A window painter presents directly and returns no pixel memory.
 
-A painter also draws with a shader of the caller's own, through `DrawsMeshes`: `mesh()`, `draw()`, `capture()`, `offscreen()` and `into()`.
+A painter also draws with a shader of the caller's own, through `DrawsMeshes`: `mesh()`, `draw()`, `capture()`, `offscreen()`, `target()` and `into()`. A target is of the caller's own shape: its size, up to eight colours in `BGRA_8`, `RGBA_16_FLOAT` or `R_8`, depth of its own that a later draw may read, and 1 or 4 samples.
 
 ## Config
 
@@ -64,6 +64,7 @@ A painter also draws with a shader of the caller's own, through `DrawsMeshes`: `
 - **Names for bindings.** GLSL 4.10 and GLSL ES 3.00 have no binding qualifier. A source carries the name of the block or sampler at each binding in `ShaderSource::$bindings`. Provide these names in hand-written sources and preserve them during translation. The painter tells a linked program its bindings by those names.
 - **Contexts.** A painter makes one context with its first target and keeps it until it is released: CGL or surfaceless EGL offscreen; an `NSOpenGLContext` on a view, or an EGL window surface on an X11 window or a Wayland surface. A painter is prepared offscreen or on windows of one display for its whole life; another place is refused and logged.
 - **Targets.** A frame is drawn four samples to a pixel into `GL_RGBA8` and `GL_DEPTH24_STENCIL8` renderbuffers and resolved into a texture. Offscreen, the resolved frame is read as BGRA into the memory the painter was prepared into, as ARGB8888 or XRGB8888 with no conversion.
+- **Custom meshes.** A draw may test and write depth, cull by facing and draw through indices, and mesh data may come from memory by address. Depth needs `PAINTING_DEPTH=true`. A portable shader writes depth from 0 to 1; [Topside SPIRV-Cross](https://github.com/jovian-packages/topside-spirv-cross) 0.12.1 or later maps it onto OpenGL's clip space. Inside a recording, or on a painting thread, these calls are made by a drawer the application names in `config.painting.drawers`.
 - **Memory.** Prepared with none, the painter lends a buffer it keeps mapped.
 - **On a window.** A surface whose API name is null or `opengl`, with a `COCOA_WINDOW`, `COCOA_VIEW`, `X11_WINDOW` or `WAYLAND_SURFACE` handle. A frame is shown by a blit into the window's framebuffer and a swap; nothing is paced. A `COCOA_LAYER` is refused: a plain layer takes no OpenGL context.
 - **Text.** The painter opens no font. The library `config.painting.text` names sets the text, for example `blend2d`, and its own painter makes each line a mask that is drawn with the `MASK` role's shader. A colour glyph is drawn in the line's colour. Text whose scale or rotation changes every frame is made again every frame.

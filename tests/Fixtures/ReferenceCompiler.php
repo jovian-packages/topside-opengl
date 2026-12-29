@@ -90,6 +90,7 @@ final class ReferenceCompiler implements ShaderCompiler
                 || spvc_compiler_options_set_uint($options, SPVC_COMPILER_OPTION_GLSL_VERSION, $es ? 300 : 410) !== SPVC_SUCCESS
                 || spvc_compiler_options_set_bool($options, SPVC_COMPILER_OPTION_GLSL_ES, (int) $es) !== SPVC_SUCCESS
                 || spvc_compiler_options_set_bool($options, SPVC_COMPILER_OPTION_GLSL_ENABLE_420PACK_EXTENSION, 0) !== SPVC_SUCCESS
+                || spvc_compiler_options_set_bool($options, SPVC_COMPILER_OPTION_FIXUP_DEPTH_CONVENTION, 1) !== SPVC_SUCCESS
                 || spvc_compiler_install_compiler_options($compiler, $options) !== SPVC_SUCCESS
                 || spvc_compiler_compile($compiler, $code) !== SPVC_SUCCESS
                 || spvc_compiler_create_shader_resources($compiler, $resources) !== SPVC_SUCCESS) {

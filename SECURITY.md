@@ -22,6 +22,7 @@ weighed for the release line in development. Before 1.0 there is no response-tim
 ## Security model
 
 - **Shaders.** The OpenGL driver compiles the GLSL supplied by application shader sets or configured compilers. Treat sources and compiler configuration as trusted application inputs. This package provides no sandbox for shaders.
+- **Mesh memory.** A mesh or index set given as a span is read from the address and for the length the caller supplies, once, as it is uploaded. Keep that memory valid until the call returns, and take addresses only from this process.
 - **Pixel memory.** OpenGL reads and writes using the caller's addresses, dimensions and pitch. Validate buffer sizes and keep borrowed memory alive until the target is released. A mapped buffer lent by the painter is valid until the painter is prepared again or released.
 - **Window handles.** Keep the native window, view or surface alive while the painter uses it. The painter creates its own context. Only use handles from the current process.
 - **Mesh data.** Topside checks strides and whole records. Match the vertex layout, uniform block sizes and sampler bindings to the shader.
