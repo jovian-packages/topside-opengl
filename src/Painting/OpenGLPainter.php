@@ -15,6 +15,7 @@ use Surface\Contracts\Drawing\Commands\ImageFilter;
 use Surface\Contracts\Painting\Shading\Winding;
 use Surface\Contracts\Painting\Shading\CullMode;
 use Surface\Contracts\Painting\Shading\VertexStep;
+use Surface\Contracts\Painting\Shading\DataFormat;
 use Surface\Contracts\Painting\Shading\IndexFormat;
 use Surface\Contracts\Painting\Shading\BlendFactor;
 use Surface\Contracts\Painting\Shading\StencilMode;
@@ -67,6 +68,23 @@ class OpenGLPainter extends ShaderPainter
         parent::__construct($name, $bridge);
 
         $this->depth = $bridge->asksForDepth();
+    }
+
+    /**
+     * OpenGL's one context is made for the place the painter was first prepared on, and every object
+     * the painter made lives in it. Nothing of it can outlive the window, so leaving a surface
+     * releases the painter whole: its shader sets are kept and compiled again when it is next
+     * prepared, and what a caller uploaded has to be uploaded again.
+     */
+    public function leaveSurface(): bool
+    {
+        if (is_null($this->surface())) {
+            return parent::leaveSurface();
+        }
+
+        $this->release();
+
+        return true;
     }
 
     public function release(): static
@@ -479,6 +497,59 @@ class OpenGLPainter extends ShaderPainter
         return $this->writeBuffer($indices, $data, $offset);
     }
 
+    protected function dataSide(): int
+    {
+        return $this->targetLimits()['side'];
+    }
+
+    /**
+     * OpenGL copies the rows from the string or from the span's address.
+     */
+    protected function makeData(string|MemorySpan $bytes, DataFormat $format, int $width, int $height): mixed
+    {
+        if (!$this->current()) {
+            return null;
+        }
+
+        [$held_as, $elements, $type] = self::dataFormat($format);
+        glGenTextures(1, $textures);
+        glBindTexture(GL_TEXTURE_2D, $textures[0]);
+        $this->packed(fn () => glTexImage2D(
+            GL_TEXTURE_2D, 0, $held_as, $width, $height, 0, $elements, $type, ($bytes instanceof MemorySpan) ? $bytes->address : $bytes,
+        ));
+
+        if (!$this->drained('uploading data')) {
+            glDeleteTextures(1, $textures);
+
+            return null;
+        }
+
+        return $textures[0];
+    }
+
+    /**
+     * OpenGL keeps the write in order with the draws around it.
+     */
+    protected function writeData(mixed $native, string|MemorySpan $bytes, DataFormat $format, int $width, int $row, int $rows): bool
+    {
+        if (!is_int($native) || !$this->current()) {
+            return false;
+        }
+
+        [, $elements, $type] = self::dataFormat($format);
+        glBindTexture(GL_TEXTURE_2D, $native);
+        $this->packed(fn () => glTexSubImage2D(
+            GL_TEXTURE_2D, 0, 0, $row, $width, $rows, $elements, $type, ($bytes instanceof MemorySpan) ? $bytes->address : $bytes,
+        ));
+
+        return $this->drained('writing data');
+    }
+
+    protected function freeData(mixed $native): void
+    {
+        $this->freeTexture($native);
+    }
+
     /**
      * Memory of the painter's own is a buffer kept mapped for as long as it is lent. It is never bound
      * while a frame is read, so OpenGL writes it as the client memory it is.
@@ -801,6 +872,32 @@ class OpenGLPainter extends ShaderPainter
         );
 
         return true;
+    }
+
+    /**
+     * Uploads rows that follow one another with nothing between them: OpenGL otherwise takes each to
+     * begin at a multiple of four bytes.
+     */
+    private function packed(callable $upload): void
+    {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        $upload();
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    }
+
+    /**
+     * How data is held, and the order and type of the bytes it is given as.
+     *
+     * @return array{0: int, 1: int, 2: int}
+     */
+    private static function dataFormat(DataFormat $format): array
+    {
+        return match ($format) {
+            DataFormat::UBYTE => [GL_R8UI, GL_RED_INTEGER, GL_UNSIGNED_BYTE],
+            DataFormat::UBYTE_4 => [GL_RGBA8UI, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE],
+            DataFormat::SHORT => [GL_R16I, GL_RED_INTEGER, GL_SHORT],
+        };
     }
 
     /**

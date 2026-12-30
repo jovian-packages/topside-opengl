@@ -1,6 +1,7 @@
 <?php
 
 use Surface\Painting\Testing\SceneLog;
+use Surface\Painting\Testing\DataCheck;
 use Surface\Painting\Testing\RoleShaders;
 use Surface\Painting\Testing\MemoryImage;
 use Surface\Contracts\Drawing\PixelFormat;
@@ -597,3 +598,15 @@ it('draws into a target of a drawer\'s own and shows it hard-edged at twice its 
         ], $run['output']);
 })->with(['inline', 'thread']);
 
+it('reads data by element in both stages, from bytes and by address, and written over in place', function () {
+    $log = new SceneLog();
+    $bridge = new OpenGLPaintingBridge(makeOpenGLApp($log));
+    expect($bridge->bringOnline())->toBeTrue();
+
+    try {
+        expect(DataCheck::pictures($bridge->painter('data')))->toBe(DataCheck::expected())
+            ->and($log->warnings())->toBe([]);
+    } finally {
+        expect($bridge->takeOffline())->toBeTrue();
+    }
+});

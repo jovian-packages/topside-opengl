@@ -49,7 +49,7 @@ $result = $loop->await($painter->submit($frame));
 
 For offscreen output, prepare a separate painter with `prepare($geometry, $format)`. Read `memory()` after a successful frame. A window painter presents directly and returns no pixel memory.
 
-A painter also draws with a shader of the caller's own, through `DrawsMeshes`: `mesh()`, `draw()`, `capture()`, `offscreen()`, `target()` and `into()`. A target is of the caller's own shape: its size, up to eight colours in `BGRA_8`, `RGBA_16_FLOAT` or `R_8`, depth of its own that a later draw may read, and 1 or 4 samples.
+A painter also draws with a shader of the caller's own, through `DrawsMeshes`: `mesh()`, `data()`, `draw()`, `capture()`, `offscreen()`, `target()` and `into()`. A target is of the caller's own shape: its size, up to eight colours in `BGRA_8`, `RGBA_16_FLOAT` or `R_8`, depth of its own that a later draw may read, and 1 or 4 samples.
 
 ## Config
 

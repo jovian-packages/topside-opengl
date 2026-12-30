@@ -1,7 +1,12 @@
 # Log
 
+## 2026-12-30
+
+* **Data a shader reads by element**, for Topside's `DrawsMeshes::data()`: an integer-format texture, its rows uploaded with an unpack alignment of 1; a write is `glTexSubImage2D`. It needs ext-opengl's `GL_R16I`, `GL_RGBA8UI`, `GL_RGBA_INTEGER` and `GL_SHORT`. The suite runs Topside's `DataCheck`: each format, the vertex stage, bytes by address, and rows written over between frames and in one.
+
 ## 2026-12-28
 
+* **Leaving a window**: `leaveSurface()` releases the painter whole. Its one context is made for the place it was first prepared on and holds every object it made, so nothing of it can outlive the window; its shader sets are kept and compiled again when it is next prepared. Run on Ubuntu 24.04 (PHP 8.6 ZTS, ext-opengl 0.12.1) on an RTX 5070 Ti: the suite's 13 tests pass; through Topside's sample on a Qt window it drew at that display's 180 frames a second, and a frame submitted in the turn the window was closed was painted, the window closed, and nothing was logged.
 * **0.12.1** in composer.json, for ext-opengl 0.12.1, which binds `glDepthFunc` and `glDepthMask`, and Topside 0.12.3: `venusian-surface/*` at ^0.12.3, `venusian-voyager/*` and the framework at ^0.12.1, ext-blend2d and ext-posi ^0.12.1. It installs once both are published.
 * **Depth, facing, indices.** The painter takes a draw's depth compare and write, cull mode and winding, draws through indices, makes a mesh or index set from memory by address, and writes over one in place. With depth not asked for, targets and draws are as they were. [painter](architecture/painter.md)
 * **Targets of a caller's shape.** The painter makes a target of a stated size with a format for each colour, depth of its own, depth a later draw reads, and 1 or 4 samples. It needs the constants ext-opengl 0.12.1 gained for it: the colour attachments past the first, the two limits on colours written, and the depth and stencil texture pair. Two tests, pixels read back: a 32 by 20 target shown hard-edged on a 64 by 40 frame, two colours written by one draw, depth written and read back, a four-sample target entered twice and kept, and a value of 2 that floats keep and bytes do not; and a drawer doing the first where the painter runs, inline and on a painting thread. On the local Topside, with ext-opengl built from source: 9 passed and 4 skipped on a Mac, PHP 8.4 ZTS, OpenGL 4.1; 13 passed on `jetson-zts`, PHP 8.4 ZTS, over OpenGL ES; 9 passed and 4 skipped on `gamingpc`, PHP 8.4 NTS, over OpenGL ES. The skips are the painting-thread tests.
