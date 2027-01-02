@@ -1,5 +1,9 @@
 # Log
 
+## 2027-01-01
+
+* **Text from the shapes of its glyphs**, to Topside 0.12.5. Nothing in the painter's drawing changed for it: the text library supplies shapes and a font shader, and `ShaderPainter` draws an instance a glyph. The suite's Blend2D fixtures are gone with the masks; Topside's `GlyphCheck` runs inline and on a painting thread. 15 passed on PHP 8.6.1 ZTS on an NVIDIA GeForce RTX 5070 Ti. Forty moving lines at 1920 by 1080, set by HarfBuzz, take 0.79 ms a frame, and took 4.6 as masks.
+
 ## 2026-12-30
 
 * **Data a shader reads by element**, for Topside's `DrawsMeshes::data()`: an integer-format texture, its rows uploaded with an unpack alignment of 1; a write is `glTexSubImage2D`. It needs ext-opengl's `GL_R16I`, `GL_RGBA8UI`, `GL_RGBA_INTEGER` and `GL_SHORT`. The suite runs Topside's `DataCheck`: each format, the vertex stage, bytes by address, and rows written over between frames and in one.

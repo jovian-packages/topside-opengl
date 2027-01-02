@@ -79,8 +79,7 @@ jobs:
           sudo install -m 644 "$RUNNER_TEMP/php-io.gpg" /etc/apt/keyrings/php-io-extensions.gpg
           echo "deb [signed-by=/etc/apt/keyrings/php-io-extensions.gpg] https://php-io-extensions.github.io/apt noble main" | sudo tee /etc/apt/sources.list.d/php-io-extensions.list
           sudo apt-get update
-          sudo apt-get install -y fonts-dejavu-core libegl1 libgles2 libwayland-egl1 libegl-mesa0 libgl1-mesa-dri libspirv-cross-c-shared0
-          test -r /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          sudo apt-get install -y libegl1 libgles2 libwayland-egl1 libegl-mesa0 libgl1-mesa-dri libspirv-cross-c-shared0
 
       - name: Load the published modules into the selected PHP
         if: steps.lookup.outputs.reuse != 'true'
@@ -90,11 +89,11 @@ jobs:
           # Keep setup-php's interpreter and load the module files from the signed APT packages.
           mkdir -p "$RUNNER_TEMP/opengl/ini"
           cd "$RUNNER_TEMP/opengl"
-          apt-get download php"$PHP_SERIES"-{opengl,glslang,spirv-cross,blend2d,posi}
+          apt-get download php"$PHP_SERIES"-{opengl,glslang,spirv-cross,posi}
           for package in *.deb; do
             dpkg-deb -x "$package" modules
           done
-          for module in opengl glslang spirv_cross blend2d posi; do
+          for module in opengl glslang spirv_cross posi; do
             file=$(find "$PWD/modules" -name "$module.so")
             test -s "$file"
             echo "extension=$file" > "ini/99-$module.ini"
@@ -104,7 +103,7 @@ jobs:
       - name: Verify native extensions before Composer
         if: steps.lookup.outputs.reuse != 'true'
         run: |
-          php -r 'foreach (["opengl", "glslang", "spirv_cross", "blend2d", "posi"] as $ext) {
+          php -r 'foreach (["opengl", "glslang", "spirv_cross", "posi"] as $ext) {
             $version = phpversion($ext);
             if (!$version || !str_starts_with($version, "0.12.")) {
               fwrite(STDERR, "Expected ext-$ext 0.12.x, got ".($version ?: "missing").PHP_EOL);

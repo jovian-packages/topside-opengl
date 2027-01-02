@@ -25,7 +25,7 @@ php --ri opengl
 composer require jovian/topside-opengl:^0.12.0
 ```
 
-Venusian discovers [OpenGLServiceProvider](src/Providers/OpenGLServiceProvider.php) through Composer. Set `DEFAULT_PAINTING_ENGINE=opengl` and register your shader sets in `painting.shaders`. Select `whole` or `lazily` for each set. Configure `painting.compilers` for source translation and `painting.text` for glyph masks if needed. The application chooses those drivers independently.
+Venusian discovers [OpenGLServiceProvider](src/Providers/OpenGLServiceProvider.php) through Composer. Set `DEFAULT_PAINTING_ENGINE=opengl` and register your shader sets in `painting.shaders`. Select `whole` or `lazily` for each set. Configure `painting.compilers` for source translation and `painting.text` for text if needed. The application chooses those drivers independently.
 
 ## Usage
 
@@ -67,14 +67,14 @@ A painter also draws with a shader of the caller's own, through `DrawsMeshes`: `
 - **Custom meshes.** A draw may test and write depth, cull by facing and draw through indices, and mesh data may come from memory by address. Depth needs `PAINTING_DEPTH=true`. A portable shader writes depth from 0 to 1; [Topside SPIRV-Cross](https://github.com/jovian-packages/topside-spirv-cross) 0.12.1 or later maps it onto OpenGL's clip space. Inside a recording, or on a painting thread, these calls are made by a drawer the application names in `config.painting.drawers`.
 - **Memory.** Prepared with none, the painter lends a buffer it keeps mapped.
 - **On a window.** A surface whose API name is null or `opengl`, with a `COCOA_WINDOW`, `COCOA_VIEW`, `X11_WINDOW` or `WAYLAND_SURFACE` handle. A frame is shown by a blit into the window's framebuffer and a swap; nothing is paced. A `COCOA_LAYER` is refused: a plain layer takes no OpenGL context.
-- **Text.** The painter opens no font. The library `config.painting.text` names sets the text, for example `blend2d`, and its own painter makes each line a mask that is drawn with the `MASK` role's shader. A colour glyph is drawn in the line's colour. Text whose scale or rotation changes every frame is made again every frame.
+- **Text.** The painter makes each glyph's pixels on the graphics card. The library `config.painting.text` names sets the text and hands over the shapes of its glyphs, which are uploaded once, and its font shader; [jovian/topside-harfbuzz](https://github.com/jovian-packages/topside-harfbuzz) is one. A line that moves, turns or grows is drawn from what is there already. A library that supplies no shapes, such as `blend2d`, draws no text here, and the reason is logged.
 - **Threads.** On Linux painters may run on a painting thread. On macOS they stay on the main thread. They never run in a worker process.
 - **Blend modes.** NORMAL, SCREEN and ADD; every other mode draws as NORMAL and is logged once, as topside's shader painter rules.
 - **Refusals.** A draw whose role has no shader draws nothing and is logged once. A shader the driver cannot compile or link is logged with its info log.
 
 ## Testing
 
-The offscreen suite needs the 0.12 releases of `ext-opengl`, `ext-glslang`, `ext-spirv_cross`, `ext-blend2d` and `ext-posi`. On Ubuntu install `fonts-dejavu-core`. In a disposable checkout run
+The offscreen suite needs the 0.12 releases of `ext-opengl`, `ext-glslang`, `ext-spirv_cross` and `ext-posi`. In a disposable checkout run
 
 ```bash
 composer install

@@ -19,7 +19,7 @@ sources:
 ---
 # Offscreen suite
 
-Load opengl, glslang, spirv_cross, blend2d and posi from the 0.12 line. Use the same PHP configuration for child processes. Install DejaVu Sans on Linux. The macOS fixture uses the system Helvetica collection. From the checkout root, run the following in a fresh workbench for each PHP build.
+Load opengl, glslang, spirv_cross and posi from the 0.12 line. Use the same PHP configuration for child processes. From the checkout root, run the following in a fresh workbench for each PHP build.
 
 ```bash
 workbench="$(mktemp -d)"
@@ -29,7 +29,7 @@ composer update --prefer-stable --no-interaction --no-progress
 php -d memory_limit=128M vendor/bin/pest --ci
 ```
 
-The reference compiler translates the GLSL 450 stages through SPIR-V into GLSL 4.10 or ES 3.00. Disable the 420pack extension, set the depth fix-up and reflect binding names for the linked program. The suite draws the shared scenes and a custom instanced shader with three textures including a capture. The text fixture shapes a line with Blend2D and compares OpenGL's masked output to direct Blend2D pixels within one level per channel.
+The reference compiler translates the GLSL 450 stages through SPIR-V into GLSL 4.10 or ES 3.00. Disable the 420pack extension, set the depth fix-up and reflect binding names for the linked program. The suite draws the shared scenes and a custom instanced shader with three textures including a capture. Topside's GlyphCheck draws runs of boxes from their shapes and looks at pixels whose color is known. No font is read.
 
 With depth asked for, the suite draws the scenes again and a caller's own shader that tests depth, culls by facing and draws through indices. A package's drawer draws a mesh inline. Targets of a caller's own shape are drawn into and read back: a size, two colours, depth that is read, a target kept, and values past one; and a drawer's own target is shown at twice its size.
 

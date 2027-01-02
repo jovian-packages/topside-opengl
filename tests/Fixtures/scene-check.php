@@ -12,11 +12,10 @@ use Surface\Painting\Testing\SceneCheck;
 use Surface\Painting\Testing\SamplePoint;
 use Surface\Contracts\Drawing\Commands\BlendMode;
 use Surface\Painting\Testing\RoleShaders;
+use Surface\Painting\Testing\BoxGlyphsServiceProvider;
 use Surface\Painting\PaintingServiceProvider;
 use Jovian\Graphics\OpenGL\Providers\OpenGLServiceProvider;
 use Jovian\Graphics\OpenGL\Tests\Fixtures\SceneProvider;
-use Jovian\Graphics\OpenGL\Tests\Fixtures\TextLine;
-use Surface\Contracts\Drawing\Commands\FontSource;
 
 /**
  * @param array<string, string> $drawers config.painting.drawers, there before any provider reads it
@@ -44,22 +43,15 @@ function makeOpenGLApp(?object $log = null, array $drawers = []): RenderedInstan
     return $app;
 }
 
+/** An app whose text is BoxGlyphs: runs of boxes whose every pixel is known, drawn from their shapes. */
 function makeOpenGLTextApp(?object $log = null): RenderedInstance
 {
     $app = makeOpenGLApp($log);
     $app['config']['painting.default'] = 'opengl';
-    $app['config']['painting.text'] = 'blend2d';
+    $app['config']['painting.text'] = 'boxes';
+    $app->register(BoxGlyphsServiceProvider::class);
 
     return $app;
-}
-
-function bodyLine(): TextLine
-{
-    $font = PHP_OS_FAMILY === 'Darwin'
-        ? '/System/Library/Fonts/Helvetica.ttc'
-        : '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
-
-    return new TextLine(new FontSource($font), 32.0, 'Hamburgefonstiv 0123');
 }
 
 /**
